@@ -5,7 +5,12 @@
   "main": "index.js",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "prettier:write": "prettier . --write",
+    "build": "npx tsc -p tsconfig.build.json",
+    "dev": "npm run build && node dist/app.js",
+    "migration:generate": "npm run build && typeorm migration:generate ./src/db/migrations/CreateInitialSchema -d ./dist/db/config.js",
+    "migrate": "npm run build && typeorm migration:run -d ./dist/db/config.js"
   },
   "keywords": [],
   "author": "",
@@ -22,6 +27,7 @@
     "typescript-eslint": "^8.72.1"
   },
   "dependencies": {
+    "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",
