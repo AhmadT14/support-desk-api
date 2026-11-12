@@ -1,5 +1,10 @@
 export const ROLES = ["customer", "agent", "admin"] as const;
 export type Role = (typeof ROLES)[number];
+export const ROLE = {
+  CUSTOMER: "customer",
+  AGENT: "agent",
+  ADMIN: "admin"
+} as const satisfies Record<string, Role>;
 
 export const TICKET_STATUSES = [
   "new",
@@ -41,6 +46,5 @@ export type Sentiment = (typeof SENTIMENTS)[number];
 export const DEAD_LETTER_REASONS = ["rejected", "delivery_limit"] as const;
 export type DeadLetterReason = (typeof DEAD_LETTER_REASONS)[number];
 
-// processed_events.consumer
 export const CONSUMERS = ["triage", "assignment", "notifier"] as const;
 export type Consumer = (typeof CONSUMERS)[number];
