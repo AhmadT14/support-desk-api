@@ -9,11 +9,14 @@ import { requireRole } from "../middlewares/requireRole.js";
 import { ROLE } from "../domain/enums.js";
 import {
   createTicket,
+  createTicketMessage,
   getTicket,
   getTickets
 } from "../services/ticketService.js";
 import {
   CreateTicketBody,
+  CreateTicketMessageBody,
+  createTicketMessageSchema,
   TicketIdParameters,
   ticketIdParametersSchema,
   TicketQuery,
@@ -59,5 +62,21 @@ ticketRouter.get(
       req.query as unknown as TicketQuery
     );
     res.status(200).json(tickets);
+  }
+);
+
+ticketRouter.post(
+  "/tickets/:id/messages",
+  authenticate,
+  validateParameters(ticketIdParametersSchema),
+  validateBody(createTicketMessageSchema),
+  async (req: Request, res: Response) => {
+    const { id } = req.params as TicketIdParameters;
+    const message = await createTicketMessage(
+      req.user as AuthUser,
+      id,
+      req.body as CreateTicketMessageBody
+    );
+    res.status(201).json(message);
   }
 );

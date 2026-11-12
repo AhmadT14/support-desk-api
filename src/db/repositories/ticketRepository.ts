@@ -1,4 +1,4 @@
-import type { FindOptionsWhere } from "typeorm";
+import { IsNull, type FindOptionsWhere } from "typeorm";
 import type { Priority, TicketStatus } from "../../domain/enums.js";
 import { AppDataSource } from "../config.js";
 import { Ticket } from "../entities/Ticket.js";
@@ -98,4 +98,51 @@ export function findTickets(filter: TicketFilter): Promise<[Ticket[], number]> {
     skip: (filter.page - 1) * filter.limit,
     take: filter.limit
   });
+}
+
+export type InsertTicketMessageResult =
+  | { outcome: "ticket_not_found" }
+  | { outcome: "ticket_closed" }
+  | { outcome: "created"; message: TicketMessage };
+
+export function insertTicketMessage(input: {
+  ticketId: string;
+  authorId: number;
+  body: string;
+  scope: TicketScope;
+}): Promise<InsertTicketMessageResult> {
+  return AppDataSource.transaction(
+    async (manager): Promise<InsertTicketMessageResult> => {
+      const ticket = await manager.findOne(Ticket, {
+        where: { ...scopeToWhere(input.scope), id: input.ticketId },
+        lock: { mode: "pessimistic_write" }
+      });
+
+      if (!ticket) {
+        return { outcome: "ticket_not_found" };
+      }
+
+      if (ticket.status === "closed") {
+        return { outcome: "ticket_closed" };
+      }
+
+      const message = await manager.save(
+        manager.create(TicketMessage, {
+          ticketId: ticket.id,
+          authorId: input.authorId,
+          body: input.body
+        })
+      );
+
+      if (ticket.assigneeId === input.authorId) {
+        await manager.update(
+          Ticket,
+          { id: ticket.id, firstAgentReplyAt: IsNull() },
+          { firstAgentReplyAt: () => "now()" }
+        );
+      }
+
+      return { outcome: "created", message };
+    }
+  );
 }

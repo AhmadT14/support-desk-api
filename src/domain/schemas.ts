@@ -32,6 +32,7 @@ export const ticketMessageResponseSchema = z.object({
   body: z.string(),
   createdAt: z.date()
 });
+export type TicketMessageResponse = z.infer<typeof ticketMessageResponseSchema>;
 
 export const triageResultResponseSchema = z.object({
   method: z.enum(METHODS),
@@ -81,3 +82,8 @@ export const ticketListResponseSchema = z.object({
   total: z.number().int()
 });
 export type TicketListResponse = z.infer<typeof ticketListResponseSchema>;
+
+export const createTicketMessageSchema = z.object({
+  body: z.string().min(1).max(5000)
+});
+export type CreateTicketMessageBody = z.infer<typeof createTicketMessageSchema>;

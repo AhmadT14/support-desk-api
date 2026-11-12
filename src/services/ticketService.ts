@@ -2,6 +2,7 @@ import type { AuthUser } from "../api/auth/jwt.js";
 import {
   findTicketById,
   findTickets,
+  insertTicketMessage,
   insertTicketWithFirstMessage,
   type TicketFilter,
   type TicketScope
@@ -11,12 +12,17 @@ import {
   ticketResponseSchema,
   triageResultResponseSchema,
   type CreateTicketBody,
+  type CreateTicketMessageBody,
   type TicketDetailsResponse,
   type TicketListResponse,
+  type TicketMessageResponse,
   type TicketQuery,
   type TicketResponse
 } from "../domain/schemas.js";
-import { TicketNotFoundError } from "../errors/appErrors.js";
+import {
+  InvalidStatusChangeError,
+  TicketNotFoundError
+} from "../errors/appErrors.js";
 
 export async function createTicket(
   user: AuthUser,
@@ -88,4 +94,32 @@ export async function getTickets(
     limit: query.limit,
     total
   };
+}
+
+export async function createTicketMessage(
+  user: AuthUser,
+  ticketId: string,
+  body: CreateTicketMessageBody
+): Promise<TicketMessageResponse> {
+  if (user.role === "admin") {
+    throw new TicketNotFoundError();
+  }
+
+  const result = await insertTicketMessage({
+    ticketId,
+    authorId: user.id,
+    body: body.body,
+    scope: ticketScope(user)
+  });
+
+  switch (result.outcome) {
+    case "ticket_not_found":
+      throw new TicketNotFoundError();
+    case "ticket_closed":
+      throw new InvalidStatusChangeError(
+        "A closed ticket can't receive messages"
+      );
+    case "created":
+      return ticketMessageResponseSchema.parse(result.message);
+  }
 }
