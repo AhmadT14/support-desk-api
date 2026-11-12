@@ -1,4 +1,13 @@
 import z from "zod";
+import {
+  CATEGORIES,
+  LANGUAGES,
+  METHODS,
+  PRIORITIES,
+  SENTIMENTS,
+  SOURCES,
+  TICKET_STATUSES
+} from "./enums.js";
 
 export const logInSchema = z.object({
   email: z.email().trim().toLowerCase(),
@@ -11,3 +20,48 @@ export const ticketSchema = z.object({
   body: z.string().min(1).max(5000)
 });
 export type CreateTicketBody = z.infer<typeof ticketSchema>;
+
+export const ticketIdParametersSchema = z.object({
+  id: z.uuid()
+});
+export type TicketIdParameters = z.infer<typeof ticketIdParametersSchema>;
+
+export const ticketMessageResponseSchema = z.object({
+  id: z.number().int(),
+  authorId: z.number().int(),
+  body: z.string(),
+  createdAt: z.date()
+});
+
+export const triageResultResponseSchema = z.object({
+  method: z.enum(METHODS),
+  category: z.enum(CATEGORIES),
+  priority: z.enum(PRIORITIES),
+  language: z.enum(LANGUAGES),
+  sentiment: z.enum(SENTIMENTS),
+  summary: z.string(),
+  createdAt: z.date()
+});
+
+export const ticketResponseSchema = z.object({
+  id: z.uuid(),
+  customerId: z.number().int(),
+  assigneeId: z.number().int().nullable(),
+  subject: z.string(),
+  status: z.enum(TICKET_STATUSES),
+  priority: z.enum(PRIORITIES).nullable(),
+  category: z.enum(CATEGORIES).nullable(),
+  source: z.enum(SOURCES),
+  createdAt: z.date(),
+  updatedAt: z.date(),
+  slaDueAt: z.date().nullable(),
+  firstAgentReplyAt: z.date().nullable(),
+  slaBreachedAt: z.date().nullable()
+});
+export type TicketResponse = z.infer<typeof ticketResponseSchema>;
+
+export const ticketDetailsResponseSchema = ticketResponseSchema.extend({
+  messages: z.array(ticketMessageResponseSchema),
+  triage: triageResultResponseSchema.nullable()
+});
+export type TicketDetailsResponse = z.infer<typeof ticketDetailsResponseSchema>;

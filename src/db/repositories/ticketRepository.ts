@@ -1,6 +1,11 @@
 import { AppDataSource } from "../config.js";
 import { Ticket } from "../entities/Ticket.js";
 import { TicketMessage } from "../entities/TicketMessage.js";
+import { TriageResult } from "../entities/TriageResult.js";
+
+const ticketRepository = AppDataSource.getRepository(Ticket);
+const ticketMessageRepository = AppDataSource.getRepository(TicketMessage);
+const triageResultRepository = AppDataSource.getRepository(TriageResult);
 
 export function insertTicketWithFirstMessage(input: {
   customerId: number;
@@ -26,4 +31,30 @@ export function insertTicketWithFirstMessage(input: {
 
     return ticket;
   });
+}
+
+export interface TicketWithDetails {
+  ticket: Ticket;
+  messages: TicketMessage[];
+  triage: TriageResult | null;
+}
+
+export async function findTicketById(
+  id: string
+): Promise<TicketWithDetails | null> {
+  const ticket = await ticketRepository.findOneBy({ id });
+
+  if (!ticket) {
+    return null;
+  }
+
+  const [messages, triage] = await Promise.all([
+    ticketMessageRepository.find({
+      where: { ticketId: id },
+      order: { createdAt: "ASC", id: "ASC" }
+    }),
+    triageResultRepository.findOneBy({ ticketId: id })
+  ]);
+
+  return { ticket, messages, triage };
 }
