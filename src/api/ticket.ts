@@ -8,12 +8,15 @@ import { authenticate } from "../middlewares/requireAuth.js";
 import { requireRole } from "../middlewares/requireRole.js";
 import { ROLE } from "../domain/enums.js";
 import {
+  changeTicketStatus,
   createTicket,
   createTicketMessage,
   getTicket,
   getTickets
 } from "../services/ticketService.js";
 import {
+  ChangeTicketStatusBody,
+  changeTicketStatusSchema,
   CreateTicketBody,
   CreateTicketMessageBody,
   createTicketMessageSchema,
@@ -78,5 +81,22 @@ ticketRouter.post(
       req.body as CreateTicketMessageBody
     );
     res.status(201).json(message);
+  }
+);
+
+ticketRouter.patch(
+  "/tickets/:id/status",
+  authenticate,
+  requireRole(ROLE.AGENT, ROLE.ADMIN),
+  validateParameters(ticketIdParametersSchema),
+  validateBody(changeTicketStatusSchema),
+  async (req: Request, res: Response) => {
+    const { id } = req.params as TicketIdParameters;
+    const ticket = await changeTicketStatus(
+      req.user as AuthUser,
+      id,
+      req.body as ChangeTicketStatusBody
+    );
+    res.status(200).json(ticket);
   }
 );

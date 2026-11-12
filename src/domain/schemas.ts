@@ -4,6 +4,7 @@ import {
   LANGUAGES,
   METHODS,
   PRIORITIES,
+  REQUESTABLE_TICKET_STATUSES,
   SENTIMENTS,
   SOURCES,
   TICKET_STATUSES
@@ -87,3 +88,9 @@ export const createTicketMessageSchema = z.object({
   body: z.string().min(1).max(5000)
 });
 export type CreateTicketMessageBody = z.infer<typeof createTicketMessageSchema>;
+
+export const changeTicketStatusSchema = z.object({
+  status: z.enum(REQUESTABLE_TICKET_STATUSES)
+});
+
+export type ChangeTicketStatusBody = z.infer<typeof changeTicketStatusSchema>;

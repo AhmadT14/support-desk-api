@@ -48,3 +48,10 @@ export type DeadLetterReason = (typeof DEAD_LETTER_REASONS)[number];
 
 export const CONSUMERS = ["triage", "assignment", "notifier"] as const;
 export type Consumer = (typeof CONSUMERS)[number];
+
+export const REQUESTABLE_TICKET_STATUSES = [
+  "resolved",
+  "closed"
+] as const satisfies readonly TicketStatus[];
+export type RequestableTicketStatus =
+  (typeof REQUESTABLE_TICKET_STATUSES)[number];

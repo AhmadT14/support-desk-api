@@ -4,6 +4,7 @@ import {
   findTickets,
   insertTicketMessage,
   insertTicketWithFirstMessage,
+  updateTicketStatus,
   type TicketFilter,
   type TicketScope
 } from "../db/repositories/ticketRepository.js";
@@ -11,6 +12,7 @@ import {
   ticketMessageResponseSchema,
   ticketResponseSchema,
   triageResultResponseSchema,
+  type ChangeTicketStatusBody,
   type CreateTicketBody,
   type CreateTicketMessageBody,
   type TicketDetailsResponse,
@@ -121,5 +123,30 @@ export async function createTicketMessage(
       );
     case "created":
       return ticketMessageResponseSchema.parse(result.message);
+  }
+}
+
+export async function changeTicketStatus(
+  user: AuthUser,
+  ticketId: string,
+  body: ChangeTicketStatusBody
+): Promise<TicketResponse> {
+  const result = await updateTicketStatus({
+    ticketId,
+    status: body.status,
+    scope: ticketScope(user)
+  });
+
+  switch (result.outcome) {
+    case "ticket_not_found":
+      throw new TicketNotFoundError();
+    case "invalid_status_change":
+      throw new InvalidStatusChangeError(
+        `A ticket can't go from ${result.currentStatus} to ${body.status}`
+      );
+    case "updated":
+      // TODO: publish ticket.resolved when the status is "resolved"
+      // (the event bus isn't built yet)
+      return ticketResponseSchema.parse(result.ticket);
   }
 }

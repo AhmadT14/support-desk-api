@@ -1,5 +1,9 @@
 import { IsNull, type FindOptionsWhere } from "typeorm";
-import type { Priority, TicketStatus } from "../../domain/enums.js";
+import type {
+  Priority,
+  RequestableTicketStatus,
+  TicketStatus
+} from "../../domain/enums.js";
 import { AppDataSource } from "../config.js";
 import { Ticket } from "../entities/Ticket.js";
 import { TicketMessage } from "../entities/TicketMessage.js";
@@ -143,6 +147,47 @@ export function insertTicketMessage(input: {
       }
 
       return { outcome: "created", message };
+    }
+  );
+}
+
+const REQUIRED_CURRENT_STATUS: Record<RequestableTicketStatus, TicketStatus> = {
+  resolved: "assigned",
+  closed: "resolved"
+};
+
+export type UpdateTicketStatusResult =
+  | { outcome: "ticket_not_found" }
+  | { outcome: "invalid_status_change"; currentStatus: TicketStatus }
+  | { outcome: "updated"; ticket: Ticket };
+
+export function updateTicketStatus(input: {
+  ticketId: string;
+  status: RequestableTicketStatus;
+  scope: TicketScope;
+}): Promise<UpdateTicketStatusResult> {
+  return AppDataSource.transaction(
+    async (manager): Promise<UpdateTicketStatusResult> => {
+      const ticket = await manager.findOne(Ticket, {
+        where: { ...scopeToWhere(input.scope), id: input.ticketId },
+        lock: { mode: "pessimistic_write" }
+      });
+
+      if (!ticket) {
+        return { outcome: "ticket_not_found" };
+      }
+
+      if (ticket.status !== REQUIRED_CURRENT_STATUS[input.status]) {
+        return {
+          outcome: "invalid_status_change",
+          currentStatus: ticket.status
+        };
+      }
+
+      ticket.status = input.status;
+      const updatedTicket = await manager.save(ticket);
+
+      return { outcome: "updated", ticket: updatedTicket };
     }
   );
 }
