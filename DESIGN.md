@@ -74,7 +74,7 @@ Ticket {
   firstAgentReplyAt: timestamp or null   // first agent message, stops the SLA clock
   slaBreachedAt: timestamp or null
 }
-index (customerId, createdAt DESC)                  // customer: own tickets, newest first
+index (customerId, createdAt)                  // customer: own tickets, newest first
 index (assigneeId, status)                          // agent: assigned tickets, open-ticket count
 index (status, priority DESC, createdAt)            // waiting queue: oldest urgent first
 index (status, updatedAt)                           // sweeper: waiting triaged tickets
@@ -231,7 +231,7 @@ Notes:
 - `GET /admin/ai/usage`:
   - `from` and `to` are dates, and **both are inclusive**: the range is `createdAt >= from AND createdAt < to + 1 day`. Defaults: `to` = today, `from` = `to` - 29 days. `from > to` -> 400.
   - `calls` and `totalCostMicroUsd` come from `ai_calls` (`count(*)`, `sum(costMicroUsd)`).
-  - `triaged` and `fallbackRate` come from `triage_results`, not `ai_calls`: `count(*) FILTER (WHERE method = 'rules') / count(*)`. When the circuit breaker is open or `LLM_API_KEY` is missing, rules run with no `AiCall` row, so a rate from `ai_calls` would under-count fallbacks. `fallbackRate` is `null` when `triaged` is 0.
+  - `triaged` and `fallbackRate` come from `triage_results`, not `ai_calls`: `count(*) FILTER (WHERE "method" = 'rules')::numeric / nullif(count(*), 0)`. The `::numeric` cast is needed because `count(*)` is `bigint`, and `bigint / bigint` is integer division in PostgreSQL (3 fallbacks out of 10 would give 0, not 0.3). When the circuit breaker is open or `LLM_API_KEY` is missing, rules run with no `AiCall` row, so a rate from `ai_calls` would under-count fallbacks. `fallbackRate` is `null` when `triaged` is 0: `nullif(count(*), 0)` makes the division return `null` instead of failing with a division by zero.
 - `POST /admin/dead-letters/:id/replay` publishes **straight to the original queue**, not to `support.events`. It uses the default exchange with routing key = `dead_letters.queue` (taken from `x-death`). Only the consumer that failed gets the message again. The other queues already handled it, so republishing to the exchange would only make them drop a duplicate.
   - `BEGIN`, `SELECT ... FOR UPDATE` the dead letter. If `replayedAt` is already set -> 409 `ALREADY_REPLAYED`
   - publish the stored `payload` with the same `messageId`, wait for the confirm (5 s). If it fails -> `ROLLBACK`, 503 `DEPENDENCY_UNAVAILABLE`, nothing changed
@@ -415,9 +415,11 @@ queue: notifier.q      quorum, durable, x-delivery-limit: 5, x-dead-letter-excha
   binding: support.events -> notifier.q     key: #
   consumer: Notifier (Discord only)
 
-queue: eventlog.q      quorum, durable, x-delivery-limit: 5, x-dead-letter-exchange: support.dlx
+queue: eventlog.q      quorum, durable, x-delivery-limit: 5, x-dead-letter-exchange: support.dlx,
+                       x-single-active-consumer: true
   binding: support.events -> eventlog.q     key: #
-  consumer: Event-log worker (exactly one instance, prefetch 1)
+  consumer: Event-log worker (prefetch 1; the broker delivers to one instance at a time,
+            any other instance waits as a standby)
 
 queue: support.dead    quorum, durable
   binding: support.dlx -> support.dead
@@ -451,7 +453,9 @@ publish
     never wait for the confirm. Send the response right after the commit, then publish
     the confirm is handled in the background:
       ticket.created confirmed  -> UPDATE ticket SET createdEventPublishedAt = now()
-      failed / no confirm in 5 s -> log it, the sweeper republishes later
+      failed / no confirm in 5 s -> log it
+        ticket.created:  the sweeper republishes later
+        ticket.resolved: not republished, an accepted gap (see §7 Failing halfway)
     so a blocked broker can't hold the response: Discord's 3 s deadline
     and the API's latency target don't depend on RabbitMQ
 
@@ -513,7 +517,7 @@ Each worker is its own process: `npm run worker:triage`, `worker:assign`, `worke
 Choice: **the live queue is only a "something new" signal, and the API always reads the events from `event_log`** (`WHERE id > lastSentId`). The API never sends an event straight from RabbitMQ, so every event a browser gets already has its `event_log.id`.
 
 ```
-Event-log worker (one instance, prefetch 1, so it handles one message at a time)
+Event-log worker (one active consumer, prefetch 1, so it handles one message at a time)
   1. INSERT INTO event_log ... ON CONFLICT (eventId) DO NOTHING, commit
   2. publish a signal to support.live (body: { maxId }), no confirm needed
   3. ack
@@ -554,6 +558,8 @@ Why reconnecting has no gaps or duplicates: catch-up and live use the same query
 - **No gaps:** the client is registered before the first read, so any signal after that triggers another drain. The 15 s drain catches anything a signal missed.
 - **In order:** rows go out in `id` order, and ids commit in that order (one writer).
 
+The "one writer" part is enforced by the broker, not by how the worker is started: `eventlog.q` is declared with `x-single-active-consumer: true`. Without it, a second `worker:event-log` started by mistake (two terminals, or a compose scale) would share the queue, and rows could commit out of `id` order: a drain sees 11 and moves `lastSentId` to 11, then row 10 commits a moment later and is never sent, with no error anywhere. With it, RabbitMQ delivers to one consumer only. A second instance stays connected as a standby and takes over when the first one's channel closes, so this also gives failover.
+
 #### Who gets which events
 
 Live and catch-up run the same query, so this filter is written once, in SQL, in the drain:
@@ -577,7 +583,7 @@ What an agent sees around an assignment:
 
 The ticket's `assigneeId` is committed before `ticket.assigned` is published, so when the event's row is read the join already matches the new agent.
 
-If the event-log worker is down, live updates wait in `eventlog.q` and resume in order when it comes back. They are late but never lost or out of order. The notifier being down or stuck has no effect on the stream.
+If the event-log worker is down, live updates wait in `eventlog.q` and resume in order when it comes back (or right away, if a standby instance is running). They are late but never lost or out of order. The notifier being down or stuck has no effect on the stream.
 
 ### Assignment service
 
@@ -639,6 +645,42 @@ Why this is safe with two Assignment workers:
 - **No deadlock:** every transaction takes the ticket first, then agents in `id` order.
 - **Cost:** two tickets that need the same skill group are assigned one after the other. Each skill group has only a few agents, and the transaction is short, so this is fine at this size.
 
+### Assignment worker: which ticket
+
+The service above assigns one known ticket. The worker decides which ticket to pass in:
+
+- `ticket.triaged`: the ticket in the event.
+- `ticket.resolved`: no ticket is named, only the freed agent (`data.assigneeId`). The worker picks from the waiting queue, oldest urgent first:
+
+```
+1. dedupe check (processed_events)
+
+2. candidates: waiting tickets the freed agent has a skill for, no locks
+     SELECT t.id
+     FROM tickets t
+     JOIN triage_results r ON r."ticketId" = t.id
+     JOIN agent_skills s ON s.category = t.category AND s.language = r.language
+     WHERE t.status = 'triaged' AND s."agentId" = $freedAgentId
+     ORDER BY t.priority DESC, t."createdAt"        (uses the waiting-queue index)
+     LIMIT 5
+
+3. for each candidate, in order, call the assignment service:
+     assigned        -> stop
+     already taken   -> (the re-check under the lock found status <> 'triaged':
+                        another worker or the sweeper got it first) try the next one
+     no agent        -> stop. Every agent with this skill is full, and the freed
+                        agent is one of them, so the slot is already used
+
+4. insert processed_events: in the transaction that assigned, or on its own
+   when nothing was assigned
+5. if a ticket was assigned: publish ticket.assigned (reason = agent_freed), ack
+```
+
+- **The freed agent only selects the candidates.** The service locks and counts every agent with that skill, so it may give the ticket to a different, less-loaded agent. That is fine: the ticket still gets the best agent, and the freed slot stays free for the next event.
+- **One event fills one slot.** A resolve frees exactly one slot, so the handler assigns at most one ticket and does not loop while capacity is left. Any other free capacity is used by the sweeper, which goes through the whole waiting queue every minute.
+- **The limit of 5** only covers races. Two resolves at the same moment read the same first candidate, one wins, and the other moves to the next ticket. If all 5 were taken, the handler acks and the sweeper picks up the rest.
+- **No candidates** (nothing is waiting for this agent's skills): ack, nothing to do.
+
 ### SLA watcher steps
 
 Runs every 30 s. Each breached ticket gets its own transaction.
@@ -657,7 +699,10 @@ Runs every 30 s. Each breached ticket gets its own transaction.
      lock candidate agents, the same way as the Assignment worker:
        has a skill for (category, language)
        open tickets < maxOpenTickets
-       id <> the current assigneeId          (never "reassign" to the same agent)
+       id IS DISTINCT FROM the current assigneeId   (never "reassign" to the same agent.
+                                              Not <>: a triaged ticket has assigneeId NULL,
+                                              and id <> NULL is NULL, which would filter
+                                              out every agent)
        order by open tickets, then lastAssignedAt NULLS FIRST, limit 1
 
      agent found
@@ -877,7 +922,12 @@ priority: first match wins (same rules as the prompt)
   normal   everything else (bugs with a workaround, billing questions)
 
 language
-  count Arabic letters (U+0600 to U+06FF) and Latin letters
+  remove the mask placeholders first: /\[(email|phone|card)\]/gi
+    masking runs before this, and each placeholder would add 4-5 Latin letters
+    that the customer never wrote. Two of them next to a short Arabic sentence
+    would flip the result to en and send the ticket to an English-speaking agent
+    only these three exact placeholders are removed, other text in [...] still counts
+  count Arabic letters (U+0600 to U+06FF) and Latin letters in what is left
   more Arabic than Latin -> ar, otherwise en
 
 sentiment
@@ -906,6 +956,9 @@ Tests for normalize sit next to the masking tests, and they run on the masked ou
 LOGIN failed    -> account_access     (lowercase)
 I can’t log in  -> high priority      (curly apostrophe)
 my card is 4111 1111 1111 1111, فاتورة خاطئة -> [CARD] masked first, still billing
+لا يعمل a@b.com 0599123456 -> masked to "لا يعمل [EMAIL] [PHONE]", language = ar
+                              (6 Arabic letters, 0 Latin. Counting the placeholders
+                               would give 10 Latin letters and flip it to en)
 ```
 
 ## 7. Failure handling
@@ -944,6 +997,10 @@ no agent available (not an error)
   ack the message, leave the ticket in "triaged"
   it is picked up on the next ticket.resolved, or by the sweeper, which calls
   the assignment service and publishes ticket.assigned (see Sweeper steps)
+
+Discord interaction token expired (not an error)
+  the "An agent is on it." follow-up for a Discord ticket is skipped, logged, and acked
+  see Notifier in Failing halfway for the two checks
 ```
 
 ### Failing halfway
@@ -972,6 +1029,10 @@ Assignment
   crash before commit        redelivered, runs again
   crash after commit,        redelivered, processed_events has it, so Assignment
   before publish             reads the existing assigneeId and republishes ticket.assigned
+                             (ticket.triaged only. A ticket.resolved event doesn't name
+                             the ticket it led to, so its redelivery is dropped: the
+                             ticket is assigned and shows in the agent's list, but that
+                             one ticket.assigned event is not published)
   no agent available         ack, wait for ticket.resolved or the sweeper
 
 Notifier
@@ -985,12 +1046,52 @@ Notifier
   Discord 5xx / network      dependency down: nack (not counted), pause the consumer 30 s
   a failed notification never changes ticket state and never blocks other workers
 
+  follow-up to the customer ("An agent is on it.", on ticket.assigned for a Discord ticket)
+  the interaction token is valid for 15 minutes. After that the follow-up is skipped, not failed:
+  1. before sending          send only if discordToken is not null
+                             AND now() < ticket.createdAt + 15 min - 30 s
+                             otherwise: log "follow-up skipped: interaction token expired"
+                             (ticketId, age, never the token), no call to Discord, ack
+                             The age is checked here and not left to the sweeper setting
+                             discordToken to null: the sweeper runs once a minute, so the
+                             token can be expired and still in the row. The 30 s margin
+                             covers clock difference and the time the request takes
+  2. Discord answers         the token expired between the check and the call:
+     401 / 404               log the same "token expired" line, ack, move on
+                             Only for this follow-up call. It is not an unexpected error,
+                             so it is not retried 5 times and never reaches dead_letters:
+                             a retry can't succeed, and an admin can't fix it by replaying
+                             A 401 / 404 on a staff channel message is still an unexpected
+                             error (wrong bot token or channel id), handled by the policy above
+  tests                      assigned inside 15 min  -> follow-up sent once
+                             assigned after 15 min   -> no call to Discord, skip is logged, acked
+                             Discord answers 404     -> logged, acked, no retry, no dead letter
+
 SLA watcher
   breach + reassign are one transaction, then publish
   crash before commit        nothing changed, the next run finds the same tickets
   crash after commit,        slaBreachedAt is already set, so the breach event is lost.
   before publish             Same gap as POST /tickets, closed by the outbox bonus
-  two watchers at once       UPDATE ... WHERE slaBreachedAt IS NULL, only one of them wins
+  two watchers at once       both lock the ticket (SELECT ... FOR UPDATE) and re-check the breach
+                             condition. The second one waits for the first to commit, then
+                             sees slaBreachedAt already set and rolls back (§5 SLA watcher steps)
+
+API (resolves the ticket, PATCH /tickets/:id/status)
+  the status change is committed, the response is sent, then ticket.resolved is published
+  without waiting for the confirm
+  publish lost               accepted gap, on purpose: unlike ticket.created there is no
+  (crash after commit, or    resolvedEventPublishedAt and no sweeper step behind it
+  the broker never confirms)   - the ticket itself is correct: status = resolved in PostgreSQL,
+                                 and GET /tickets returns it as resolved
+                               - the freed slot is still used: the sweeper (step 2) assigns
+                                 a waiting ticket within a minute
+                               - lost: the notifier and the event log never get this resolve,
+                                 so an open dashboard keeps showing the ticket as open until
+                                 it loads the list again
+                             Same kind of gap as the SLA watcher above, closed by the outbox
+                             bonus. A lost ticket.created leaves a ticket stuck in "new", so
+                             it gets a sweeper step. A lost ticket.resolved only leaves a
+                             stale live view, so it doesn't get a column and a step of its own
 
 Event-log worker
   steps: insert event_log ON CONFLICT DO NOTHING, commit, signal support.live, ack
@@ -1014,6 +1115,8 @@ API
   (or the Discord confirmation). Don't return an error after a successful write:
   the client would retry and create a second ticket.
   the event is not sent, so the ticket sits in "new" until the sweeper republishes it
+  PATCH /tickets/:id/status: the resolve is committed and returns 200, but
+  ticket.resolved is lost and not republished (accepted, see Failing halfway)
   GET /health -> 503 { postgres: "up", rabbitmq: "down" }
   POST /admin/dead-letters/:id/replay -> 503 DEPENDENCY_UNAVAILABLE (nothing changed yet)
   broker up but blocking publishers (memory / disk alarm): the connection looks open,
