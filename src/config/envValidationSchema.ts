@@ -23,7 +23,6 @@ const envSchema = databaseEnvSchema.extend({
   DISCORD_APP_ID: z.string(),
   DISCORD_PUBLIC_KEY: z.string(),
   DISCORD_BOT_TOKEN: z.string(),
-  DISCORD_GUILD_ID: z.string(),
   DISCORD_ALERTS_WEBHOOK_URL: z.url("must be a URL")
 });
 
