@@ -1,9 +1,5 @@
-import { IsNull, type FindOptionsWhere } from "typeorm";
-import type {
-  Priority,
-  RequestableTicketStatus,
-  TicketStatus
-} from "../../domain/enums.js";
+import { IsNull, type EntityManager, type FindOptionsWhere } from "typeorm";
+import type { Priority, Source, TicketStatus } from "../../domain/enums.js";
 import { AppDataSource } from "../config.js";
 import { Ticket } from "../entities/Ticket.js";
 import { TicketMessage } from "../entities/TicketMessage.js";
@@ -13,30 +9,18 @@ const ticketRepository = AppDataSource.getRepository(Ticket);
 const ticketMessageRepository = AppDataSource.getRepository(TicketMessage);
 const triageResultRepository = AppDataSource.getRepository(TriageResult);
 
-export function insertTicketWithFirstMessage(input: {
-  customerId: number;
-  subject: string;
-  body: string;
-}): Promise<Ticket> {
-  return AppDataSource.transaction(async (manager) => {
-    const ticket = await manager.save(
-      manager.create(Ticket, {
-        customerId: input.customerId,
-        subject: input.subject,
-        source: "api"
-      })
-    );
+export function insertTicket(
+  manager: EntityManager,
+  input: { customerId: number; subject: string; source: Source }
+): Promise<Ticket> {
+  return manager.save(manager.create(Ticket, input));
+}
 
-    await manager.save(
-      manager.create(TicketMessage, {
-        ticketId: ticket.id,
-        authorId: input.customerId,
-        body: input.body
-      })
-    );
-
-    return ticket;
-  });
+export function insertTicketMessage(
+  manager: EntityManager,
+  input: { ticketId: string; authorId: number; body: string }
+): Promise<TicketMessage> {
+  return manager.save(manager.create(TicketMessage, input));
 }
 
 export interface TicketWithDetails {
@@ -83,6 +67,17 @@ export async function findTicketById(
   return { ticket, messages, triage };
 }
 
+export function findTicketForUpdate(
+  manager: EntityManager,
+  id: string,
+  scope: TicketScope = {}
+): Promise<Ticket | null> {
+  return manager.findOne(Ticket, {
+    where: { ...scopeToWhere(scope), id },
+    lock: { mode: "pessimistic_write" }
+  });
+}
+
 export interface TicketFilter extends TicketScope {
   status?: TicketStatus;
   priority?: Priority;
@@ -104,90 +99,24 @@ export function findTickets(filter: TicketFilter): Promise<[Ticket[], number]> {
   });
 }
 
-export type InsertTicketMessageResult =
-  | { outcome: "ticket_not_found" }
-  | { outcome: "ticket_closed" }
-  | { outcome: "created"; message: TicketMessage };
-
-export function insertTicketMessage(input: {
-  ticketId: string;
-  authorId: number;
-  body: string;
-  scope: TicketScope;
-}): Promise<InsertTicketMessageResult> {
-  return AppDataSource.transaction(
-    async (manager): Promise<InsertTicketMessageResult> => {
-      const ticket = await manager.findOne(Ticket, {
-        where: { ...scopeToWhere(input.scope), id: input.ticketId },
-        lock: { mode: "pessimistic_write" }
-      });
-
-      if (!ticket) {
-        return { outcome: "ticket_not_found" };
-      }
-
-      if (ticket.status === "closed") {
-        return { outcome: "ticket_closed" };
-      }
-
-      const message = await manager.save(
-        manager.create(TicketMessage, {
-          ticketId: ticket.id,
-          authorId: input.authorId,
-          body: input.body
-        })
-      );
-
-      if (ticket.assigneeId === input.authorId) {
-        await manager.update(
-          Ticket,
-          { id: ticket.id, firstAgentReplyAt: IsNull() },
-          { firstAgentReplyAt: () => "now()" }
-        );
-      }
-
-      return { outcome: "created", message };
-    }
+// Sets firstAgentReplyAt only while it is still null, so only the first
+// agent reply stops the SLA clock.
+export async function markFirstAgentReply(
+  manager: EntityManager,
+  ticketId: string
+): Promise<void> {
+  await manager.update(
+    Ticket,
+    { id: ticketId, firstAgentReplyAt: IsNull() },
+    { firstAgentReplyAt: () => "now()" }
   );
 }
 
-const REQUIRED_CURRENT_STATUS: Record<RequestableTicketStatus, TicketStatus> = {
-  resolved: "assigned",
-  closed: "resolved"
-};
-
-export type UpdateTicketStatusResult =
-  | { outcome: "ticket_not_found" }
-  | { outcome: "invalid_status_change"; currentStatus: TicketStatus }
-  | { outcome: "updated"; ticket: Ticket };
-
-export function updateTicketStatus(input: {
-  ticketId: string;
-  status: RequestableTicketStatus;
-  scope: TicketScope;
-}): Promise<UpdateTicketStatusResult> {
-  return AppDataSource.transaction(
-    async (manager): Promise<UpdateTicketStatusResult> => {
-      const ticket = await manager.findOne(Ticket, {
-        where: { ...scopeToWhere(input.scope), id: input.ticketId },
-        lock: { mode: "pessimistic_write" }
-      });
-
-      if (!ticket) {
-        return { outcome: "ticket_not_found" };
-      }
-
-      if (ticket.status !== REQUIRED_CURRENT_STATUS[input.status]) {
-        return {
-          outcome: "invalid_status_change",
-          currentStatus: ticket.status
-        };
-      }
-
-      ticket.status = input.status;
-      const updatedTicket = await manager.save(ticket);
-
-      return { outcome: "updated", ticket: updatedTicket };
-    }
-  );
+export function saveTicketStatus(
+  manager: EntityManager,
+  ticket: Ticket,
+  status: TicketStatus
+): Promise<Ticket> {
+  ticket.status = status;
+  return manager.save(ticket);
 }

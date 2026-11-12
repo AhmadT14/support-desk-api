@@ -1,13 +1,17 @@
 import type { AuthUser } from "../api/auth/jwt.js";
 import {
   findTicketById,
+  findTicketForUpdate,
   findTickets,
+  insertTicket,
   insertTicketMessage,
-  insertTicketWithFirstMessage,
-  updateTicketStatus,
+  markFirstAgentReply,
+  saveTicketStatus,
   type TicketFilter,
   type TicketScope
 } from "../db/repositories/ticketRepository.js";
+import { AppDataSource } from "../db/config.js";
+import type { RequestableTicketStatus, TicketStatus } from "../domain/enums.js";
 import {
   ticketMessageResponseSchema,
   ticketResponseSchema,
@@ -30,10 +34,20 @@ export async function createTicket(
   user: AuthUser,
   body: CreateTicketBody
 ): Promise<TicketResponse> {
-  const ticket = await insertTicketWithFirstMessage({
-    customerId: user.id,
-    subject: body.subject,
-    body: body.body
+  const ticket = await AppDataSource.transaction(async (manager) => {
+    const created = await insertTicket(manager, {
+      customerId: user.id,
+      subject: body.subject,
+      source: "api"
+    });
+
+    await insertTicketMessage(manager, {
+      ticketId: created.id,
+      authorId: user.id,
+      body: body.body
+    });
+
+    return created;
   });
 
   return ticketResponseSchema.parse(ticket);
@@ -107,46 +121,70 @@ export async function createTicketMessage(
     throw new TicketNotFoundError();
   }
 
-  const result = await insertTicketMessage({
-    ticketId,
-    authorId: user.id,
-    body: body.body,
-    scope: ticketScope(user)
-  });
+  const message = await AppDataSource.transaction(async (manager) => {
+    const ticket = await findTicketForUpdate(
+      manager,
+      ticketId,
+      ticketScope(user)
+    );
 
-  switch (result.outcome) {
-    case "ticket_not_found":
+    if (!ticket) {
       throw new TicketNotFoundError();
-    case "ticket_closed":
+    }
+
+    if (ticket.status === "closed") {
       throw new InvalidStatusChangeError(
         "A closed ticket can't receive messages"
       );
-    case "created":
-      return ticketMessageResponseSchema.parse(result.message);
-  }
+    }
+
+    const created = await insertTicketMessage(manager, {
+      ticketId,
+      authorId: user.id,
+      body: body.body
+    });
+
+    if (ticket.assigneeId === user.id) {
+      await markFirstAgentReply(manager, ticketId);
+    }
+
+    return created;
+  });
+
+  return ticketMessageResponseSchema.parse(message);
 }
+
+const REQUIRED_CURRENT_STATUS: Record<RequestableTicketStatus, TicketStatus> = {
+  resolved: "assigned",
+  closed: "resolved"
+};
 
 export async function changeTicketStatus(
   user: AuthUser,
   ticketId: string,
   body: ChangeTicketStatusBody
 ): Promise<TicketResponse> {
-  const result = await updateTicketStatus({
-    ticketId,
-    status: body.status,
-    scope: ticketScope(user)
+  const updatedTicket = await AppDataSource.transaction(async (manager) => {
+    const ticket = await findTicketForUpdate(
+      manager,
+      ticketId,
+      ticketScope(user)
+    );
+
+    if (!ticket) {
+      throw new TicketNotFoundError();
+    }
+
+    if (ticket.status !== REQUIRED_CURRENT_STATUS[body.status]) {
+      throw new InvalidStatusChangeError(
+        `A ticket can't go from ${ticket.status} to ${body.status}`
+      );
+    }
+
+    return saveTicketStatus(manager, ticket, body.status);
   });
 
-  switch (result.outcome) {
-    case "ticket_not_found":
-      throw new TicketNotFoundError();
-    case "invalid_status_change":
-      throw new InvalidStatusChangeError(
-        `A ticket can't go from ${result.currentStatus} to ${body.status}`
-      );
-    case "updated":
-      // TODO: publish ticket.resolved when the status is "resolved"
-      // (the event bus isn't built yet)
-      return ticketResponseSchema.parse(result.ticket);
-  }
+  // TODO: publish ticket.resolved here, after the commit, when the status
+  // is "resolved" (the event bus isn't built yet)
+  return ticketResponseSchema.parse(updatedTicket);
 }
