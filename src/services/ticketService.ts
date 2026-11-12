@@ -1,16 +1,20 @@
 import type { AuthUser } from "../api/auth/jwt.js";
-import type { Ticket } from "../db/entities/Ticket.js";
 import {
   findTicketById,
-  insertTicketWithFirstMessage
+  findTickets,
+  insertTicketWithFirstMessage,
+  type TicketFilter,
+  type TicketScope
 } from "../db/repositories/ticketRepository.js";
 import {
   ticketMessageResponseSchema,
-  TicketResponse,
   ticketResponseSchema,
   triageResultResponseSchema,
   type CreateTicketBody,
-  type TicketDetailsResponse
+  type TicketDetailsResponse,
+  type TicketListResponse,
+  type TicketQuery,
+  type TicketResponse
 } from "../domain/schemas.js";
 import { TicketNotFoundError } from "../errors/appErrors.js";
 
@@ -27,14 +31,14 @@ export async function createTicket(
   return ticketResponseSchema.parse(ticket);
 }
 
-function canViewTicket(user: AuthUser, ticket: Ticket): boolean {
+function ticketScope(user: AuthUser): TicketScope {
   switch (user.role) {
     case "admin":
-      return true;
+      return {};
     case "agent":
-      return ticket.assigneeId === user.id;
+      return { assigneeId: user.id };
     case "customer":
-      return ticket.customerId === user.id;
+      return { customerId: user.id };
   }
 }
 
@@ -42,9 +46,9 @@ export async function getTicket(
   user: AuthUser,
   id: string
 ): Promise<TicketDetailsResponse> {
-  const found = await findTicketById(id);
+  const found = await findTicketById(id, ticketScope(user));
 
-  if (!found || !canViewTicket(user, found.ticket)) {
+  if (!found) {
     throw new TicketNotFoundError();
   }
 
@@ -56,4 +60,32 @@ export async function getTicket(
     triage: found.triage ? triageResultResponseSchema.parse(found.triage) : null
   };
   return ticketRespons;
+}
+
+export async function getTickets(
+  user: AuthUser,
+  query: TicketQuery
+): Promise<TicketListResponse> {
+  const filter: TicketFilter = {
+    ...ticketScope(user),
+    page: query.page,
+    limit: query.limit
+  };
+
+  if (query.status) {
+    filter.status = query.status;
+  }
+
+  if (query.priority) {
+    filter.priority = query.priority;
+  }
+
+  const [tickets, total] = await findTickets(filter);
+
+  return {
+    items: tickets.map((ticket) => ticketResponseSchema.parse(ticket)),
+    page: query.page,
+    limit: query.limit,
+    total
+  };
 }

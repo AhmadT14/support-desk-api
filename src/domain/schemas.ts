@@ -65,3 +65,19 @@ export const ticketDetailsResponseSchema = ticketResponseSchema.extend({
   triage: triageResultResponseSchema.nullable()
 });
 export type TicketDetailsResponse = z.infer<typeof ticketDetailsResponseSchema>;
+
+export const ticketQuerySchema = z.object({
+  status: z.enum(TICKET_STATUSES).optional(),
+  priority: z.enum(PRIORITIES).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20)
+});
+export type TicketQuery = z.infer<typeof ticketQuerySchema>;
+
+export const ticketListResponseSchema = z.object({
+  items: z.array(ticketResponseSchema),
+  page: z.number().int(),
+  limit: z.number().int(),
+  total: z.number().int()
+});
+export type TicketListResponse = z.infer<typeof ticketListResponseSchema>;

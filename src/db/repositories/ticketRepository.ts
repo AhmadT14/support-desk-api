@@ -1,3 +1,5 @@
+import type { FindOptionsWhere } from "typeorm";
+import type { Priority, TicketStatus } from "../../domain/enums.js";
 import { AppDataSource } from "../config.js";
 import { Ticket } from "../entities/Ticket.js";
 import { TicketMessage } from "../entities/TicketMessage.js";
@@ -39,10 +41,28 @@ export interface TicketWithDetails {
   triage: TriageResult | null;
 }
 
+export interface TicketScope {
+  customerId?: number;
+  assigneeId?: number;
+}
+
+function scopeToWhere(scope: TicketScope): FindOptionsWhere<Ticket> {
+  const where: FindOptionsWhere<Ticket> = {};
+
+  if (scope.customerId !== undefined) where.customerId = scope.customerId;
+  if (scope.assigneeId !== undefined) where.assigneeId = scope.assigneeId;
+
+  return where;
+}
+
 export async function findTicketById(
-  id: string
+  id: string,
+  scope: TicketScope = {}
 ): Promise<TicketWithDetails | null> {
-  const ticket = await ticketRepository.findOneBy({ id });
+  const ticket = await ticketRepository.findOneBy({
+    ...scopeToWhere(scope),
+    id
+  });
 
   if (!ticket) {
     return null;
@@ -57,4 +77,25 @@ export async function findTicketById(
   ]);
 
   return { ticket, messages, triage };
+}
+
+export interface TicketFilter extends TicketScope {
+  status?: TicketStatus;
+  priority?: Priority;
+  page: number;
+  limit: number;
+}
+
+export function findTickets(filter: TicketFilter): Promise<[Ticket[], number]> {
+  const where = scopeToWhere(filter);
+
+  if (filter.status) where.status = filter.status;
+  if (filter.priority) where.priority = filter.priority;
+
+  return ticketRepository.findAndCount({
+    where,
+    order: { createdAt: "DESC" },
+    skip: (filter.page - 1) * filter.limit,
+    take: filter.limit
+  });
 }
