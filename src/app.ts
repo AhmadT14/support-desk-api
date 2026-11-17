@@ -1,5 +1,6 @@
 import express, { type Express } from "express";
 import { authRouter } from "./api/auth.js";
+import { healthRouter } from "./api/health.js";
 import { ticketRouter } from "./api/ticket.js";
 import { discordRouter } from "./discord/api.js";
 import { errorHandler, notFoundHandler } from "./errors/errorhandler.js";
@@ -9,9 +10,7 @@ import { env } from "./config/envValidationSchema.js";
 const app: Express = express();
 await AppDataSource.initialize();
 
-app.get("/health", (_req, res) => {
-  res.status(200).json({ status: "ok" });
-});
+app.use(healthRouter);
 app.use(discordRouter);
 app.use(express.json());
 app.use("/auth", authRouter);
