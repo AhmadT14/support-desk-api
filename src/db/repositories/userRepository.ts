@@ -1,4 +1,5 @@
 import type { EntityManager } from "typeorm";
+import { ROLE } from "../../domain/enums.js";
 import { AppDataSource } from "../config.js";
 import { User } from "../entities/User.js";
 
@@ -16,8 +17,8 @@ export async function findOrCreateDiscordCustomer(
     .createQueryBuilder()
     .insert()
     .into(User)
-    .values({ discordUserId, role: "customer" })
-    .orIgnore()
+    .values({ discordUserId, role: ROLE.CUSTOMER })
+    .orUpdate([], ["discordUserId"])
     .execute();
 
   return manager.findOneByOrFail(User, { discordUserId });

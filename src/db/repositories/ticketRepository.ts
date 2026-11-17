@@ -30,7 +30,7 @@ export async function insertDiscordTicket(
     .insert()
     .into(Ticket)
     .values({ ...input, source: "discord" })
-    .orIgnore()
+    .orUpdate([], ["sourceRef"])
     .returning("id")
     .execute();
 
