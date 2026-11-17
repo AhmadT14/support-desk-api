@@ -16,6 +16,38 @@ export function insertTicket(
   return manager.save(manager.create(Ticket, input));
 }
 
+export async function insertDiscordTicket(
+  manager: EntityManager,
+  input: {
+    customerId: number;
+    subject: string;
+    sourceRef: string;
+    discordToken: string;
+  }
+): Promise<Ticket | null> {
+  const result = await manager
+    .createQueryBuilder()
+    .insert()
+    .into(Ticket)
+    .values({ ...input, source: "discord" })
+    .orIgnore()
+    .returning("id")
+    .execute();
+
+  const rows = result.raw as { id: string }[];
+
+  return rows.length > 0
+    ? manager.findOneByOrFail(Ticket, { id: rows[0].id })
+    : null;
+}
+
+export function findTicketBySourceRef(
+  manager: EntityManager,
+  sourceRef: string
+): Promise<Ticket> {
+  return manager.findOneByOrFail(Ticket, { sourceRef });
+}
+
 export function insertTicketMessage(
   manager: EntityManager,
   input: { ticketId: string; authorId: number; body: string }
@@ -99,8 +131,6 @@ export function findTickets(filter: TicketFilter): Promise<[Ticket[], number]> {
   });
 }
 
-// Sets firstAgentReplyAt only while it is still null, so only the first
-// agent reply stops the SLA clock.
 export async function markFirstAgentReply(
   manager: EntityManager,
   ticketId: string

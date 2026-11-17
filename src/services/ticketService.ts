@@ -1,8 +1,11 @@
 import type { AuthUser } from "../api/auth/jwt.js";
+import { findOrCreateDiscordCustomer } from "../db/repositories/userRepository.js";
 import {
   findTicketById,
+  findTicketBySourceRef,
   findTicketForUpdate,
   findTickets,
+  insertDiscordTicket,
   insertTicket,
   insertTicketMessage,
   markFirstAgentReply,
@@ -50,6 +53,51 @@ export async function createTicket(
     return created;
   });
 
+  return ticketResponseSchema.parse(ticket);
+}
+
+export interface DiscordTicketInput {
+  discordUserId: string;
+  interactionId: string;
+  interactionToken: string;
+  subject: string;
+  body: string;
+}
+
+export async function createDiscordTicket(
+  input: DiscordTicketInput
+): Promise<TicketResponse> {
+  const { ticket } = await AppDataSource.transaction(async (manager) => {
+    const customer = await findOrCreateDiscordCustomer(
+      manager,
+      input.discordUserId
+    );
+
+    const created = await insertDiscordTicket(manager, {
+      customerId: customer.id,
+      subject: input.subject,
+      sourceRef: input.interactionId,
+      discordToken: input.interactionToken
+    });
+
+    if (!created) {
+      return {
+        ticket: await findTicketBySourceRef(manager, input.interactionId),
+        isNew: false
+      };
+    }
+
+    await insertTicketMessage(manager, {
+      ticketId: created.id,
+      authorId: customer.id,
+      body: input.body
+    });
+
+    return { ticket: created, isNew: true };
+  });
+
+  // TODO: publish ticket.created here, after the commit, only when isNew
+  // (the event bus isn't built yet)
   return ticketResponseSchema.parse(ticket);
 }
 
