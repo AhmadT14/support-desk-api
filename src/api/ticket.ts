@@ -1,9 +1,5 @@
 import express, { type Request, type Response } from "express";
-import {
-  validateBody,
-  validateParameters,
-  validateQuery
-} from "../middlewares/validate.js";
+import { validate } from "../middlewares/validate.js";
 import { authenticate } from "../middlewares/requireAuth.js";
 import { requireRole } from "../middlewares/requireRole.js";
 import { ROLE } from "../domain/enums.js";
@@ -34,7 +30,7 @@ ticketRouter.post(
   "/tickets",
   authenticate,
   requireRole(ROLE.CUSTOMER),
-  validateBody(ticketSchema),
+  validate({ body: ticketSchema }),
   async (req: Request, res: Response) => {
     const ticket = await createTicket(
       req.user as AuthUser,
@@ -47,7 +43,7 @@ ticketRouter.post(
 ticketRouter.get(
   "/tickets/:id",
   authenticate,
-  validateParameters(ticketIdParametersSchema),
+  validate({ params: ticketIdParametersSchema }),
   async (req: Request, res: Response) => {
     const { id } = req.params as TicketIdParameters;
     const ticketDetails = await getTicket(req.user as AuthUser, id);
@@ -58,7 +54,7 @@ ticketRouter.get(
 ticketRouter.get(
   "/tickets",
   authenticate,
-  validateQuery(ticketQuerySchema),
+  validate({ query: ticketQuerySchema }),
   async (req: Request, res: Response) => {
     const tickets = await getTickets(
       req.user as AuthUser,
@@ -71,8 +67,10 @@ ticketRouter.get(
 ticketRouter.post(
   "/tickets/:id/messages",
   authenticate,
-  validateParameters(ticketIdParametersSchema),
-  validateBody(createTicketMessageSchema),
+  validate({
+    params: ticketIdParametersSchema,
+    body: createTicketMessageSchema
+  }),
   async (req: Request, res: Response) => {
     const { id } = req.params as TicketIdParameters;
     const message = await createTicketMessage(
@@ -88,8 +86,10 @@ ticketRouter.patch(
   "/tickets/:id/status",
   authenticate,
   requireRole(ROLE.AGENT, ROLE.ADMIN),
-  validateParameters(ticketIdParametersSchema),
-  validateBody(changeTicketStatusSchema),
+  validate({
+    params: ticketIdParametersSchema,
+    body: changeTicketStatusSchema
+  }),
   async (req: Request, res: Response) => {
     const { id } = req.params as TicketIdParameters;
     const ticket = await changeTicketStatus(

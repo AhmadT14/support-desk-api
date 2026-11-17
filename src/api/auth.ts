@@ -1,5 +1,5 @@
 import express, { type Request, type Response } from "express";
-import { validateBody } from "../middlewares/validate.js";
+import { validate } from "../middlewares/validate.js";
 import { LogInBody, logInSchema } from "../domain/schemas.js";
 import { logIn } from "../services/authService.js";
 
@@ -7,7 +7,7 @@ export const authRouter = express.Router();
 
 authRouter.post(
   "/login",
-  validateBody(logInSchema),
+  validate({ body: logInSchema }),
   async (req: Request, res: Response) => {
     const token = await logIn(req.body as LogInBody);
     res.status(200).json({ token });
