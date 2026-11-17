@@ -15,6 +15,7 @@ enum Category  { billing, bug, account_access, feature_request, how_to, other }
 enum Priority  { low, normal, high, urgent }
 enum Sentiment { negative, neutral, positive }
 enum DeadLetterReason { rejected, delivery_limit }
+enum Consumer  { triage, assignment, notifier }
 ```
 
 All timestamps are `timestamptz`.
@@ -126,7 +127,7 @@ index (ticketId)
 
 
 ProcessedEvent {                     // idempotent consumers
-  consumer: string                   // "triage" | "assignment" | "notifier"  (the dead-letter worker dedupes with its own unique index)
+  consumer: Consumer                 // the dead-letter worker dedupes with its own unique index
   eventId: uuid
   processedAt: timestamp
 }
@@ -228,6 +229,8 @@ Notes:
   - two copies at the same moment: the second `INSERT` waits for the first to commit, then does nothing, so it takes the duplicate path.
 - `POST /tickets/:id/messages`: when the author is the ticket's agent and `firstAgentReplyAt` is null, it is set to `now()` with a guarded `UPDATE ... WHERE "firstAgentReplyAt" IS NULL`. Customer messages never set it.
 - Discord-only customers have no password, so they can't log in. They only use `/ticket`.
+- `POST /discord/interactions` answers a correctly signed request with `200` even when it can't use it: an unknown command, or `/ticket` options that fail `ticketSchema`, get an ephemeral message saying what is wrong. Discord shows an error to the user for any non-200 answer, so the message is the only way to tell them. `400` is only for a signed body that isn't valid JSON or isn't an interaction.
+- `POST /tickets/:id/messages` from an admin -> 404 `TICKET_NOT_FOUND`. Admins read every ticket but don't post on them.
 - `GET /admin/ai/usage`:
   - `from` and `to` are dates, and **both are inclusive**: the range is `createdAt >= from AND createdAt < to + 1 day`. Defaults: `to` = today, `from` = `to` - 29 days. `from > to` -> 400.
   - `calls` and `totalCostMicroUsd` come from `ai_calls` (`count(*)`, `sum(costMicroUsd)`).
@@ -254,12 +257,14 @@ Notes:
 | `INVALID_SIGNATURE`      | 401    | Discord signature missing or wrong                                |
 | `FORBIDDEN`              | 403    | wrong role                                                        |
 | `TICKET_NOT_FOUND`       | 404    | no ticket, or not yours                                           |
+| `NOT_FOUND`              | 404    | no route matches the method and path                              |
 | `DEAD_LETTER_NOT_FOUND`  | 404    | no dead letter with that id                                       |
 | `EMAIL_TAKEN`            | 409    | signup with an existing email                                     |
 | `INVALID_STATUS_CHANGE`  | 409    | a change not in the status table, or a message on a closed ticket |
 | `ALREADY_REPLAYED`       | 409    | replaying a dead letter twice                                     |
 | `RATE_LIMITED`           | 429    | too many signup attempts from one address                         |
 | `DEPENDENCY_UNAVAILABLE` | 503    | PostgreSQL unreachable (any route that uses it), RabbitMQ didn't confirm a publish (replay), health check |
+| `INTERNAL_ERROR`         | 500    | any other error. Logged on the server, and the response only says "Internal Server Error" |
 
 ### Error status codes per endpoint
 
@@ -1173,17 +1178,27 @@ What I chose:
 .github/workflows/ci.yml      at the repo root (GitHub only reads workflows there)
 Smart_Support_Desk/
   src/
-    domain/enums.ts           [shared]  every enum list, defined once (CATEGORIES, PRIORITIES, ...)
+    domain/                   [shared]
+      enums.ts                          every enum list, defined once (CATEGORIES, PRIORITIES, ...)
+      schemas.ts                        request and response Zod schemas
+      constants.ts                      error codes
     config/                   [shared]  env parsing (Zod)
-    db/                       [shared]  DataSource, entities
-    migrations/               [shared]
+    errors/                   [shared]  AppError classes, error formatting, the error middleware
+    db/                       [shared]
+      config.ts                         DataSource
+      entities/
+      migrations/
+      repositories/                     every query, called by services
+      seed.ts                           npm run seed
     bus/                      [shared]
       topology.ts                       exchanges, queues, bindings (§4)
       eventBus.ts                       publish / subscribe, the only amqplib import
       events.ts                         envelope + event schemas (§3)
     services/                 [shared]  tickets (API), assignment (Assignment worker, SLA watcher, sweeper)
-    api/                      [API]     routes, middleware, auth, SSE stream
-    discord/                  [API]     interactions: signature check, /ticket intake
+    api/                      [API]     routes, auth (JWT, password hashing), SSE stream
+    middlewares/              [API]     authenticate, requireRole, validate
+    types/                    [API]     Express type extensions (req.user)
+    discord/                  [API]     interactions: signature check, /ticket intake, command registration
                               [Notifier] outbound client for staff alerts
     triage/                   [Triage worker]
       prompt.ts                         the prompt and PROMPT_VERSION (§6)
@@ -1192,6 +1207,8 @@ Smart_Support_Desk/
       sweeper.ts  eventLog.ts  deadLetters.ts
     app.ts                    [API]     entry point
   tests/
+    unit/                               no database, no broker, repositories faked
+    integration/                        real PostgreSQL and RabbitMQ, HTTP with Supertest
   fixtures/
   scripts/
   public/

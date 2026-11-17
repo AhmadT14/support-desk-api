@@ -1,0 +1,316 @@
+# Smart Support Desk
+
+A support desk API. Customers open tickets through the REST API or with a `/ticket` slash command in Discord. Agents and admins work the tickets through the API.
+
+Built with Node.js, TypeScript (strict), Express 5, PostgreSQL, TypeORM and Zod. The design (schema, endpoints, events, RabbitMQ topology) is in [DESIGN.md](DESIGN.md).
+
+## Status
+
+Phase 1 (setup and ticket intake) is built:
+
+- login with JWT, and role checks for `customer`, `agent` and `admin`
+- the ticket endpoints: create, get, list, add a message, change status
+- the Discord `/ticket` command, with signature checks and duplicate protection
+- migrations and a seed script
+
+Not built yet: the event bus and the workers (triage, assignment, notifier, SLA watcher, sweeper, event log, dead letters), signup, the admin endpoints, and the live dashboard. Until the assignment worker exists, every ticket stays `new`, so agents see no tickets and status changes return `409`.
+
+## Requirements
+
+- Node.js 24 (LTS) and npm
+- Docker, with Docker Compose
+- [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/), only for Discord
+- A Discord application and a test server (your mentor gives you the app's credentials)
+
+## Setup from zero
+
+All commands run from the `Smart_Support_Desk` folder.
+
+### 1. Install dependencies
+
+```bash
+npm ci
+```
+
+### 2. Create `.env`
+
+```bash
+cp .env.example .env
+```
+
+Then fill it in:
+
+| Variable                     | What to put                                                                                                                                                                                          |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DB_*`                       | Keep the defaults, or change them. Docker Compose creates the database with these values.                                                                                                            |
+| `RABBITMQ_*`                 | Keep the defaults. Docker Compose creates the RabbitMQ user with these values. For now only `/health` uses them.                                                                                     |
+| `JWT_SECRET`                 | A random string of at least 32 characters. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`                                                              |
+| `JWT_EXPIRES_IN`             | How long a login lasts, for example `1h`.                                                                                                                                                            |
+| `DISCORD_APP_ID`             | Developer Portal → your app → General Information → Application ID                                                                                                                                   |
+| `DISCORD_PUBLIC_KEY`         | Developer Portal → your app → General Information → Public Key                                                                                                                                       |
+| `DISCORD_BOT_TOKEN`          | Developer Portal → your app → Bot → Reset Token                                                                                                                                                      |
+| `DISCORD_ALERTS_WEBHOOK_URL` | A channel webhook URL (Discord channel → Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL). Staff alerts aren't sent yet, but the app won't start unless this is a valid URL. |
+
+The app checks every variable when it starts. If one is missing or wrong, it prints which one and exits.
+
+### 3. Start PostgreSQL and RabbitMQ
+
+```bash
+docker compose up -d db rabbitmq
+```
+
+The RabbitMQ management UI is at http://localhost:15672 (log in with `RABBITMQ_USERNAME` / `RABBITMQ_PASSWORD`).
+
+### 4. Create the tables and the seed data
+
+```bash
+npm run migrate
+npm run seed
+```
+
+The seed creates 1 admin, 6 agents with different skills and languages, 5 customers and 20 tickets. Every account uses the password `Password123!`:
+
+| Role     | Emails                                            |
+| -------- | ------------------------------------------------- |
+| admin    | `admin@example.com`                               |
+| agent    | `agent1@example.com` … `agent6@example.com`       |
+| customer | `customer1@example.com` … `customer5@example.com` |
+
+The seed refuses to run on a database that already has users. To empty every table and seed again:
+
+```bash
+npm run seed -- --reset
+```
+
+### 5. Start the API
+
+```bash
+npm run dev
+```
+
+It builds the project and listens on `http://localhost:3000` (or `PORT`).
+
+To run the API in Docker instead, use `docker compose up --build`. The `backend` service runs the migrations before it starts. It still reads your `.env`, so steps 2 and 4 (for the seed) still apply.
+
+## Discord setup
+
+Do this once the API is running.
+
+1. **Add the app to your test server.** Your mentor usually does this. If not: Developer Portal → your app → Installation → choose the `applications.commands` scope, open the install link, and pick the test server.
+2. **Register the `/ticket` command:**
+
+   ```bash
+   npm run discord:register
+   ```
+
+   This registers `/ticket` with two required options, `subject` and `details`. Run it again only if the command definition in `src/discord/commands.ts` changes.
+
+3. **Expose your local API with a tunnel:**
+
+   ```bash
+   cloudflared tunnel --url http://localhost:3000
+   ```
+
+   It prints a URL like `https://random-words.trycloudflare.com`.
+
+4. **Set the Interactions Endpoint URL.** Developer Portal → your app → General Information → Interactions Endpoint URL, set it to:
+
+   ```
+   https://random-words.trycloudflare.com/discord/interactions
+   ```
+
+   and save. Discord tests the URL when you save: it sends a PING and a request with a bad signature, and only saves if the API answers the PING and rejects the bad signature with `401`. So the API and the tunnel must both be running.
+
+5. **Try it.** In the test server, type:
+
+   ```
+   /ticket subject: Can't log in  details: I reset my password but it still says invalid
+   ```
+
+   You should see a message only you can see: _"Ticket #A1B2 created. We'll reply here soon."_
+
+A quick tunnel gets a new URL every time it starts, so repeat step 4 each time you restart `cloudflared`.
+
+A Discord user who opens a ticket becomes a customer automatically. They have no password, so they can't log in to the API.
+
+## API
+
+Every route except `/auth/login`, `/health` and `/discord/interactions` needs a token in the `Authorization: Bearer <token>` header.
+
+The examples use bash. Log in first and keep the token:
+
+```bash
+BASE=http://localhost:3000
+
+login() {
+  curl -s -X POST "$BASE/auth/login" \
+    -H "Content-Type: application/json" \
+    -d "{\"email\":\"$1\",\"password\":\"Password123!\"}" |
+    node -pe "JSON.parse(require('fs').readFileSync(0, 'utf8')).token"
+}
+
+CUSTOMER=$(login customer1@example.com)
+AGENT=$(login agent1@example.com)
+ADMIN=$(login admin@example.com)
+```
+
+### `POST /auth/login`
+
+Anyone with an email and password.
+
+```bash
+curl -X POST "$BASE/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"customer1@example.com","password":"Password123!"}'
+```
+
+`200 { "token": "eyJ..." }`. A wrong email or password gives `401` with the same message either way, so the response doesn't reveal which emails have accounts.
+
+### `GET /health`
+
+Public.
+
+```bash
+curl "$BASE/health"
+```
+
+`200 { "postgres": "up", "rabbitmq": "up" }` when both are reachable. If either is down, the response is `503` and that one shows `"down"`, for example `503 { "postgres": "up", "rabbitmq": "down" }`.
+
+### `POST /tickets`
+
+Customers only. `subject` is 1-200 characters, `body` is 1-5000.
+
+```bash
+curl -X POST "$BASE/tickets" \
+  -H "Authorization: Bearer $CUSTOMER" \
+  -H "Content-Type: application/json" \
+  -d '{"subject":"Charged twice","body":"I was charged twice this month."}'
+```
+
+`201` with the ticket. The `body` is saved as the ticket's first message.
+
+```json
+{
+  "id": "3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b",
+  "customerId": 8,
+  "assigneeId": null,
+  "subject": "Charged twice",
+  "status": "new",
+  "priority": null,
+  "category": null,
+  "source": "api",
+  "createdAt": "2026-11-17T09:00:00.000Z",
+  "updatedAt": "2026-11-17T09:00:00.000Z",
+  "slaDueAt": null,
+  "firstAgentReplyAt": null,
+  "slaBreachedAt": null
+}
+```
+
+### `GET /tickets`
+
+A customer sees their own tickets, an agent sees tickets assigned to them, an admin sees all. Newest first. Optional filters: `status`, `priority`, `page` (default 1), `limit` (1-100, default 20).
+
+```bash
+curl "$BASE/tickets?status=new&page=1&limit=10" \
+  -H "Authorization: Bearer $CUSTOMER"
+```
+
+`200 { "items": [...], "page": 1, "limit": 10, "total": 4 }`
+
+### `GET /tickets/:id`
+
+The ticket's customer, its agent, or an admin.
+
+```bash
+TICKET_ID=<an id from the list above>
+
+curl "$BASE/tickets/$TICKET_ID" \
+  -H "Authorization: Bearer $CUSTOMER"
+```
+
+`200` with the ticket, its `messages` (oldest first) and its `triage` result (`null` until triage runs). Someone else's ticket gives `404`, not `403`, so the response doesn't reveal that the ticket exists.
+
+### `POST /tickets/:id/messages`
+
+The ticket's customer or its agent. `body` is 1-5000 characters.
+
+```bash
+curl -X POST "$BASE/tickets/$TICKET_ID/messages" \
+  -H "Authorization: Bearer $CUSTOMER" \
+  -H "Content-Type: application/json" \
+  -d '{"body":"Any update?"}'
+```
+
+`201` with the message. A closed ticket gives `409`. Admins get `404`, since they can read every ticket but don't post on them.
+
+### `PATCH /tickets/:id/status`
+
+The ticket's agent, or an admin. Only two changes are allowed: `assigned` → `resolved`, and `resolved` → `closed`.
+
+```bash
+curl -X PATCH "$BASE/tickets/$TICKET_ID/status" \
+  -H "Authorization: Bearer $ADMIN" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"resolved"}'
+```
+
+`200` with the ticket. Any other change gives `409 INVALID_STATUS_CHANGE`. Customers get `403`.
+
+### `POST /discord/interactions`
+
+Called by Discord only. Every request must be signed by Discord, so it can't be called with plain `curl`; see [Discord setup](#discord-setup).
+
+- A missing or wrong signature gives `401`.
+- A PING gets `{ "type": 1 }`.
+- `/ticket` creates the ticket and answers with an ephemeral confirmation. If Discord sends the same interaction twice, the second request returns the same ticket instead of creating another.
+
+### Errors
+
+Every error has the same shape:
+
+```json
+{
+  "error": {
+    "code": "TICKET_NOT_FOUND",
+    "message": "Ticket not found",
+    "details": {}
+  }
+}
+```
+
+| Code                    | Status | When                                                                      |
+| ----------------------- | ------ | ------------------------------------------------------------------------- |
+| `VALIDATION_ERROR`      | 400    | the body, params or query are invalid (`details.issues` says which field) |
+| `UNAUTHORIZED`          | 401    | missing or invalid token, or a wrong login                                |
+| `INVALID_SIGNATURE`     | 401    | the Discord signature is missing or wrong                                 |
+| `FORBIDDEN`             | 403    | your role can't use this route                                            |
+| `TICKET_NOT_FOUND`      | 404    | no such ticket, or it isn't yours                                         |
+| `NOT_FOUND`             | 404    | no such route                                                             |
+| `INVALID_STATUS_CHANGE` | 409    | a status change that isn't allowed, or a message on a closed ticket       |
+| `INTERNAL_ERROR`        | 500    | anything unexpected (details are logged on the server, not returned)      |
+
+## Tests
+
+```bash
+npm run test:unit
+```
+
+The unit tests cover the services and the auth helpers. They replace the repositories and the database transaction with fakes, so they need no database and no `.env`.
+
+Integration tests (with a real PostgreSQL and HTTP requests) aren't set up yet.
+
+## Scripts
+
+| Script                                                   | What it does                                                          |
+| -------------------------------------------------------- | --------------------------------------------------------------------- |
+| `npm run dev`                                            | Build, then start the API                                             |
+| `npm run build`                                          | Compile TypeScript to `dist/`                                         |
+| `npm run migrate`                                        | Build, then run the migrations                                        |
+| `npm run migration:generate -- src/db/migrations/<Name>` | Generate a migration from entity changes                              |
+| `npm run seed`                                           | Fill an empty database with test data (`-- --reset` empties it first) |
+| `npm run discord:register`                               | Register the `/ticket` command with Discord                           |
+| `npm run test:unit`                                      | Run the unit tests                                                    |
+| `npm run typecheck`                                      | Type-check without building                                           |
+| `npm run lint`                                           | Run ESLint                                                            |
+| `npm run prettier:write`                                 | Format every file                                                     |
