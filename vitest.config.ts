@@ -3,16 +3,14 @@ import { defineConfig } from "vitest/config";
 
 dotenv.config({ quiet: true });
 
-const devUrl =
-  process.env.DATABASE_URL ??
-  "postgresql://username:pass@localhost:5432/contracts";
-const testDbUrl = process.env.TEST_DATABASE_URL ?? `${devUrl}_test`;
+const testDbName =
+  process.env.TEST_DB_NAME ?? `${process.env.DB_NAME ?? "support_desk"}_test`;
 
 export default defineConfig({
   test: {
     globals: true,
     env: {
-      DATABASE_URL: testDbUrl,
+      DB_NAME: testDbName,
       JWT_SECRET: "test-secret-that-is-at-least-32-characters",
       PORT: "3000",
       TZ: "UTC"
