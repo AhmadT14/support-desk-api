@@ -88,13 +88,15 @@ export async function closeRabbitMq(): Promise<void> {
 
 const PUBLISH_CONFIRM_TIMEOUT_MS = 5000;
 
-export async function publish(event: TicketEvent): Promise<void> {
-  const schema: z.ZodType = eventSchemas[event.type].publish;
-  schema.parse(event);
-
+async function publishConfirmed(
+  exchange: string,
+  routingKey: string,
+  payload: unknown,
+  messageId: string
+): Promise<void> {
   const channel = publishChannel;
   if (!channel) {
-    throw new Error("connectRabbitMq() must be called before publish()");
+    throw new Error("connectRabbitMq() must be called before publishing");
   }
 
   if (isKnownDown()) {
@@ -102,17 +104,32 @@ export async function publish(event: TicketEvent): Promise<void> {
   }
 
   try {
-    await channel.publish(EVENTS_EXCHANGE, event.type, event, {
+    await channel.publish(exchange, routingKey, payload, {
       persistent: true,
-      messageId: event.id,
+      messageId,
       contentType: "application/json",
       timeout: PUBLISH_CONFIRM_TIMEOUT_MS
     });
   } catch (error) {
     throw new DependencyUnavailable(
-      `RabbitMQ did not confirm ${event.type} ${event.id}: ${errorMessage(error)}`
+      `RabbitMQ did not confirm ${routingKey} ${messageId}: ${errorMessage(error)}`
     );
   }
+}
+
+export async function publish(event: TicketEvent): Promise<void> {
+  const schema: z.ZodType = eventSchemas[event.type].publish;
+  schema.parse(event);
+
+  await publishConfirmed(EVENTS_EXCHANGE, event.type, event, event.id);
+}
+
+export async function publishToQueue(
+  queue: string,
+  payload: Record<string, unknown>,
+  messageId: string
+): Promise<void> {
+  await publishConfirmed("", queue, payload, messageId);
 }
 
 export function publishInBackground(
@@ -172,14 +189,29 @@ function settle(consumer: string, settleMessage: () => void): void {
   }
 }
 
-async function handleMessage(
+export interface RawMessage {
+  content: string;
+  messageId: string | undefined;
+  headers: Record<string, unknown>;
+}
+
+function toRawMessage(message: ConsumeMessage): RawMessage {
+  return {
+    content: message.content.toString(),
+    messageId: message.properties.messageId as string | undefined,
+    headers: message.properties.headers ?? {}
+  };
+}
+
+async function handleMessage<T>(
   channel: Channel,
   consumer: string,
   message: ConsumeMessage,
-  handler: (event: TicketEvent) => Promise<void>
+  decode: (message: ConsumeMessage) => T | undefined,
+  handler: (decoded: T) => Promise<void>
 ): Promise<void> {
-  const event = parseEvent(message);
-  if (!event) {
+  const decoded = decode(message);
+  if (decoded === undefined) {
     console.error(`${consumer}: invalid message, dead-lettering it`);
     settle(consumer, () => {
       channel.reject(message, false);
@@ -188,13 +220,13 @@ async function handleMessage(
   }
 
   try {
-    await handler(event);
+    await handler(decoded);
     settle(consumer, () => {
       channel.ack(message);
     });
   } catch (error) {
     console.error(
-      `${consumer}: failed ${event.type} ${event.id}:`,
+      `${consumer}: failed message ${String(message.properties.messageId)}:`,
       errorMessage(error)
     );
     await setTimeout(retryDelayMs(message));
@@ -204,13 +236,30 @@ async function handleMessage(
   }
 }
 
-export async function subscribe(
+export function subscribe(
   consumer: string,
   queue: string,
   handler: (event: TicketEvent) => Promise<void>
 ): Promise<void> {
+  return consumeQueue(consumer, queue, parseEvent, handler);
+}
+
+export function subscribeRaw(
+  consumer: string,
+  queue: string,
+  handler: (message: RawMessage) => Promise<void>
+): Promise<void> {
+  return consumeQueue(consumer, queue, toRawMessage, handler);
+}
+
+async function consumeQueue<T>(
+  consumer: string,
+  queue: string,
+  decode: (message: ConsumeMessage) => T | undefined,
+  handler: (decoded: T) => Promise<void>
+): Promise<void> {
   if (!connection) {
-    throw new Error("connectRabbitMq() must be called before subscribe()");
+    throw new Error("connectRabbitMq() must be called before subscribing");
   }
 
   subscribeChannel ??= connection.createChannel({
@@ -227,7 +276,7 @@ export async function subscribe(
       if (!channel) {
         return;
       }
-      const work = handleMessage(channel, consumer, message, handler);
+      const work = handleMessage(channel, consumer, message, decode, handler);
       inFlight.add(work);
       void work.finally(() => inFlight.delete(work));
     },

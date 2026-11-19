@@ -1,6 +1,7 @@
 import z from "zod";
 import {
   CATEGORIES,
+  DEAD_LETTER_REASONS,
   LANGUAGES,
   METHODS,
   PRIORITIES,
@@ -94,3 +95,39 @@ export const changeTicketStatusSchema = z.object({
 });
 
 export type ChangeTicketStatusBody = z.infer<typeof changeTicketStatusSchema>;
+
+export const deadLetterQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20)
+});
+export type DeadLetterQuery = z.infer<typeof deadLetterQuerySchema>;
+
+export const deadLetterIdParametersSchema = z.object({
+  id: z.coerce.number().int().min(1)
+});
+export type DeadLetterIdParameters = z.infer<
+  typeof deadLetterIdParametersSchema
+>;
+
+export const deadLetterResponseSchema = z.object({
+  id: z.number().int(),
+  eventId: z.string(),
+  type: z.string(),
+  queue: z.string(),
+  reason: z.enum(DEAD_LETTER_REASONS),
+  count: z.number().int(),
+  payload: z.record(z.string(), z.unknown()),
+  createdAt: z.date(),
+  replayedAt: z.date().nullable()
+});
+export type DeadLetterResponse = z.infer<typeof deadLetterResponseSchema>;
+
+export const deadLetterListResponseSchema = z.object({
+  items: z.array(deadLetterResponseSchema),
+  page: z.number().int(),
+  limit: z.number().int(),
+  total: z.number().int()
+});
+export type DeadLetterListResponse = z.infer<
+  typeof deadLetterListResponseSchema
+>;
