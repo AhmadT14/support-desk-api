@@ -472,7 +472,7 @@ consume
   because on 4.3+ only reject counts toward the delivery limit
 
 connection
-  amqplib with its recovery option, no hand-written reconnect loop
+  amqp-connection-manager (on top of amqplib), no hand-written reconnect loop
   on reconnect, topology is asserted again and consumers resubscribe
 
 shutdown (SIGTERM)
@@ -1133,7 +1133,7 @@ API
 Workers
   the connection drops, unacked messages return to the queue
   (each drop counts as one delivery attempt, see §7 Error policy)
-  amqplib recovery reconnects and resubscribes, the topology is asserted again
+  amqp-connection-manager reconnects and resubscribes, the topology is asserted again
   nothing is lost, because queues are durable and messages persistent
 
 A worker that finished its DB write but cannot publish

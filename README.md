@@ -13,7 +13,16 @@ Phase 1 (setup and ticket intake) is built:
 - the Discord `/ticket` command, with signature checks and duplicate protection
 - migrations and a seed script
 
-Not built yet: the event bus and the workers (triage, assignment, notifier, SLA watcher, sweeper, event log, dead letters), signup, the admin endpoints, and the live dashboard. Until the assignment worker exists, new tickets stay `new` with no agent. The seed adds a few assigned and resolved tickets so the agent endpoints can still be tried.
+Phase 2 (the event bus) is built:
+
+- the RabbitMQ topology: durable quorum queues, persistent messages, publisher confirms, manual acks, prefetch, and a dead-letter queue after 5 failed deliveries
+- the API publishes `ticket.created` and `ticket.resolved` after each commit
+- idempotent consumers (`processed_events`), so a redelivered event is handled once
+- a **stub** triage worker that only records each `ticket.created` (the real triage comes in Phase 3)
+- the dead-letter worker and the admin endpoints to list and replay dead letters
+- automatic reconnects, and graceful shutdown on `SIGTERM` / Ctrl+C
+
+Not built yet: real triage, the assignment, notifier, SLA watcher, sweeper and event-log workers, signup, the AI usage endpoint, and the live dashboard. Until the assignment worker exists, new tickets stay `new` with no agent. The seed adds a few assigned and resolved tickets so the agent endpoints can still be tried.
 
 ## Requirements
 
@@ -43,7 +52,7 @@ Then fill it in:
 | Variable                     | What to put                                                                                                                                                                                            |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `DB_*`                       | Keep the defaults, or change them. Docker Compose creates the database with these values.                                                                                                              |
-| `RABBITMQ_*`                 | Keep the defaults. Docker Compose creates the RabbitMQ user with these values. For now only `/health` uses them.                                                                                       |
+| `RABBITMQ_*`                 | Keep the defaults. Docker Compose creates the RabbitMQ user with these values. The API and the workers connect with them.                                                                              |
 | `JWT_SECRET`                 | A random string of at least 32 characters. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`                                                                |
 | `JWT_EXPIRES_IN`             | How long a login lasts, for example `1h`.                                                                                                                                                              |
 | `DISCORD_APP_ID`             | Developer Portal → your app → General Information → Application ID                                                                                                                                     |
@@ -103,6 +112,28 @@ npm run dev
 It builds the project and listens on `http://localhost:3000` (or `PORT`).
 
 To run the API in Docker instead, use `docker compose up --build`. The `backend` service runs the migrations before it starts. It still reads your `.env`, so steps 2 and 4 (for the seed) still apply.
+
+### 6. Start the workers
+
+Each worker is its own process. Run each one in its own terminal:
+
+```bash
+npm run worker:triage
+npm run worker:dead-letters
+```
+
+| Worker         | Queue          | What it does                                                                    |
+| -------------- | -------------- | ------------------------------------------------------------------------------- |
+| `triage`       | `triage.q`     | A stub for now: records each `ticket.created` in `processed_events` and logs it |
+| `dead-letters` | `support.dead` | Saves every message that failed 5 times (or was invalid) to `dead_letters`      |
+
+The API and the workers can start in any order. Each one declares the whole RabbitMQ topology when it connects. If RabbitMQ goes down, they reconnect by themselves when it comes back. Ctrl+C (or `SIGTERM`) stops taking new messages, finishes the current ones, then closes.
+
+To see dead-lettering, start the triage worker with `TRIAGE_FAIL=1`. Every message then fails, and after 5 tries it ends up in `dead_letters`:
+
+```bash
+TRIAGE_FAIL=1 npm run worker:triage
+```
 
 ## Discord setup
 
@@ -277,6 +308,48 @@ Called by Discord only. Every request must be signed by Discord, so it can't be 
 - A PING gets `{ "type": 1 }`.
 - `/ticket` creates the ticket and answers with an ephemeral confirmation. If Discord sends the same interaction twice, the second request returns the same ticket instead of creating another.
 
+### `GET /admin/dead-letters`
+
+Admins only. Optional `page` (default 1) and `limit` (1-100, default 20). Newest first.
+
+```bash
+curl "$BASE/admin/dead-letters?page=1&limit=10" \
+  -H "Authorization: Bearer $ADMIN"
+```
+
+`200 { "items": [...], "page": 1, "limit": 10, "total": 1 }`. Each item:
+
+```json
+{
+  "id": 1,
+  "eventId": "0b7f2c1e-6a1d-4a5e-9f0a-2c3d4e5f6a7b",
+  "type": "ticket.created",
+  "queue": "triage.q",
+  "reason": "delivery_limit",
+  "count": 1,
+  "payload": {
+    "id": "0b7f2c1e-...",
+    "type": "ticket.created",
+    "...": "the full event"
+  },
+  "createdAt": "2026-11-19T09:05:00.000Z",
+  "replayedAt": null
+}
+```
+
+`reason` is `delivery_limit` (it failed 5 times) or `rejected` (it was invalid).
+
+### `POST /admin/dead-letters/:id/replay`
+
+Admins only. Sends the stored event again, straight to the queue it died in (`queue`), so only the consumer that failed gets it again.
+
+```bash
+curl -X POST "$BASE/admin/dead-letters/1/replay" \
+  -H "Authorization: Bearer $ADMIN"
+```
+
+`200` with the dead letter, now with `replayedAt` set. An unknown id gives `404 DEAD_LETTER_NOT_FOUND`. Replaying the same dead letter twice gives `409 ALREADY_REPLAYED`. If the event dies again after a replay, the same row is updated and `replayedAt` goes back to `null`, so it can be replayed again. If RabbitMQ doesn't confirm within 5 seconds, it gives `503 DEPENDENCY_UNAVAILABLE` and nothing changes.
+
 ### Errors
 
 Every error has the same shape:
@@ -291,17 +364,20 @@ Every error has the same shape:
 }
 ```
 
-| Code                    | Status | When                                                                                                    |
-| ----------------------- | ------ | ------------------------------------------------------------------------------------------------------- |
-| `VALIDATION_ERROR`      | 400    | the body, params or query are invalid (`details.issues` says which field), or the body isn't valid JSON |
-| `UNAUTHORIZED`          | 401    | missing or invalid token, or a wrong login                                                              |
-| `INVALID_SIGNATURE`     | 401    | the Discord signature is missing or wrong                                                               |
-| `FORBIDDEN`             | 403    | your role can't use this route                                                                          |
-| `TICKET_NOT_FOUND`      | 404    | no such ticket, or it isn't yours                                                                       |
-| `NOT_FOUND`             | 404    | no such route                                                                                           |
-| `INVALID_STATUS_CHANGE` | 409    | a status change that isn't allowed, or a message on a closed ticket                                     |
-| `PAYLOAD_TOO_LARGE`     | 413    | the body is over the size limit (100 kB)                                                                |
-| `INTERNAL_ERROR`        | 500    | anything unexpected (details are logged on the server, not returned)                                    |
+| Code                     | Status | When                                                                                                    |
+| ------------------------ | ------ | ------------------------------------------------------------------------------------------------------- |
+| `VALIDATION_ERROR`       | 400    | the body, params or query are invalid (`details.issues` says which field), or the body isn't valid JSON |
+| `UNAUTHORIZED`           | 401    | missing or invalid token, or a wrong login                                                              |
+| `INVALID_SIGNATURE`      | 401    | the Discord signature is missing or wrong                                                               |
+| `FORBIDDEN`              | 403    | your role can't use this route                                                                          |
+| `TICKET_NOT_FOUND`       | 404    | no such ticket, or it isn't yours                                                                       |
+| `DEAD_LETTER_NOT_FOUND`  | 404    | no dead letter with that id                                                                             |
+| `NOT_FOUND`              | 404    | no such route                                                                                           |
+| `INVALID_STATUS_CHANGE`  | 409    | a status change that isn't allowed, or a message on a closed ticket                                     |
+| `ALREADY_REPLAYED`       | 409    | replaying a dead letter that was already replayed                                                       |
+| `PAYLOAD_TOO_LARGE`      | 413    | the body is over the size limit (100 kB)                                                                |
+| `INTERNAL_ERROR`         | 500    | anything unexpected (details are logged on the server, not returned)                                    |
+| `DEPENDENCY_UNAVAILABLE` | 503    | RabbitMQ is down or didn't confirm a replay                                                             |
 
 ## Tests
 
@@ -309,7 +385,7 @@ Every error has the same shape:
 npm run test:unit
 ```
 
-The unit tests cover the services and the auth helpers. They replace the repositories and the database transaction with fakes, so they need no database and no `.env`.
+The unit tests cover the services and the auth helpers, including idempotent consumers (the same event delivered twice gives one result) and dead-letter saving and replay. They replace the repositories, the database transaction and RabbitMQ with fakes, so they need no database, no broker and no `.env`.
 
 Integration tests (with a real PostgreSQL and HTTP requests) aren't set up yet.
 
@@ -371,6 +447,8 @@ Each failure above has a fix in Phase 2:
 | `npm run migration:generate -- src/db/migrations/<Name>` | Generate a migration from entity changes                              |
 | `npm run seed`                                           | Fill an empty database with test data (`-- --reset` empties it first) |
 | `npm run discord:register`                               | Register the `/ticket` command with Discord                           |
+| `npm run worker:triage`                                  | Build, then start the (stub) triage worker                            |
+| `npm run worker:dead-letters`                            | Build, then start the dead-letter worker                              |
 | `npm run test:unit`                                      | Run the unit tests                                                    |
 | `npm run typecheck`                                      | Type-check without building                                           |
 | `npm run lint`                                           | Run ESLint                                                            |
