@@ -8,6 +8,7 @@ import {
   insertDiscordTicket,
   insertTicket,
   insertTicketMessage,
+  markCreatedEventPublished,
   markFirstAgentReply,
   saveTicketStatus,
   type TicketFilter,
@@ -32,6 +33,19 @@ import {
   InvalidStatusChangeError,
   TicketNotFoundError
 } from "../errors/appErrors.js";
+import { publishInBackground } from "../bus/eventBus.js";
+import { ticketCreated, ticketResolved } from "../bus/events.js";
+import type { Ticket } from "../db/entities/Ticket.js";
+
+function publishTicketCreated(ticket: Ticket): void {
+  publishInBackground(
+    ticketCreated(ticket.id, {
+      customerId: ticket.customerId,
+      source: ticket.source
+    }),
+    () => markCreatedEventPublished(ticket.id)
+  );
+}
 
 export async function createTicket(
   user: AuthUser,
@@ -53,6 +67,8 @@ export async function createTicket(
     return created;
   });
 
+  publishTicketCreated(ticket);
+
   return ticketResponseSchema.parse(ticket);
 }
 
@@ -67,7 +83,7 @@ export interface DiscordTicketInput {
 export async function createDiscordTicket(
   input: DiscordTicketInput
 ): Promise<TicketResponse> {
-  const { ticket } = await AppDataSource.transaction(async (manager) => {
+  const { ticket, isNew } = await AppDataSource.transaction(async (manager) => {
     const customer = await findOrCreateDiscordCustomer(
       manager,
       input.discordUserId
@@ -96,8 +112,10 @@ export async function createDiscordTicket(
     return { ticket: created, isNew: true };
   });
 
-  // TODO: publish ticket.created here, after the commit, only when isNew
-  // (the event bus isn't built yet)
+  if (isNew) {
+    publishTicketCreated(ticket);
+  }
+
   return ticketResponseSchema.parse(ticket);
 }
 
@@ -228,7 +246,13 @@ export async function changeTicketStatus(
     return saveTicketStatus(manager, ticket, body.status);
   });
 
-  // TODO: publish ticket.resolved here, after the commit, when the status
-  // is "resolved" (the event bus isn't built yet)
+  if (body.status === "resolved" && updatedTicket.assigneeId !== null) {
+    publishInBackground(
+      ticketResolved(updatedTicket.id, {
+        assigneeId: updatedTicket.assigneeId
+      })
+    );
+  }
+
   return ticketResponseSchema.parse(updatedTicket);
 }

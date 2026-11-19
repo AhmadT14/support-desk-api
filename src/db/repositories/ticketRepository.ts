@@ -139,6 +139,15 @@ export async function markFirstAgentReply(
   );
 }
 
+export async function markCreatedEventPublished(
+  ticketId: string
+): Promise<void> {
+  await ticketRepository.update(
+    { id: ticketId, createdEventPublishedAt: IsNull() },
+    { createdEventPublishedAt: () => "now()" }
+  );
+}
+
 export function saveTicketStatus(
   manager: EntityManager,
   ticket: Ticket,
