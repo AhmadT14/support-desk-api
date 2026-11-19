@@ -1,4 +1,4 @@
-import { pingRabbitMq } from "../bus/eventBus.js";
+import { isKnownDown } from "../bus/eventBus.js";
 import { AppDataSource } from "../db/config.js";
 
 export type DependencyStatus = "up" | "down";
@@ -8,18 +8,46 @@ export interface HealthReport {
   rabbitmq: DependencyStatus;
 }
 
-function statusOf(check: Promise<unknown>): Promise<DependencyStatus> {
-  return check.then(
-    () => "up",
-    () => "down"
-  );
+const POSTGRES_CHECK_TIMEOUT_MS = 2000;
+
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Timed out after ${String(ms)} ms`));
+    }, ms);
+  });
+
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function checkPostgres(): Promise<DependencyStatus> {
+  try {
+    await withTimeout(
+      AppDataSource.query<unknown>("SELECT 1"),
+      POSTGRES_CHECK_TIMEOUT_MS
+    );
+    return "up";
+  } catch (error) {
+    console.warn(
+      "Health check: PostgreSQL is down:",
+      error instanceof Error ? error.message : String(error)
+    );
+    return "down";
+  }
+}
+
+function checkRabbitMq(): DependencyStatus {
+  return isKnownDown() ? "down" : "up";
 }
 
 export async function checkHealth(): Promise<HealthReport> {
-  const [postgres, rabbitmq] = await Promise.all([
-    statusOf(AppDataSource.query("SELECT 1")),
-    statusOf(pingRabbitMq())
-  ]);
-
-  return { postgres, rabbitmq };
+  return {
+    postgres: await checkPostgres(),
+    rabbitmq: checkRabbitMq()
+  };
 }

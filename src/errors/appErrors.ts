@@ -76,3 +76,9 @@ export class RateLimitedError extends AppError {
     super(message, ERROR_CODES.RATE_LIMITED);
   }
 }
+
+export class DependencyUnavailable extends AppError {
+  constructor(message = "RabbitMQ is not available") {
+    super(message, ERROR_CODES.DEPENDENCY_UNAVAILABLE);
+  }
+}
