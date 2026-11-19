@@ -1,4 +1,5 @@
 import express, { type Express } from "express";
+import { adminRouter } from "./api/admin.js";
 import { authRouter } from "./api/auth.js";
 import { healthRouter } from "./api/health.js";
 import { ticketRouter } from "./api/ticket.js";
@@ -13,6 +14,7 @@ export function createApp(): Express {
   app.use(express.json());
   app.use("/auth", authRouter);
   app.use(ticketRouter);
+  app.use("/admin", adminRouter);
   app.use(notFoundHandler);
   app.use(errorHandler);
 

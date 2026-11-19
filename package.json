@@ -17,6 +17,8 @@
     "migrate": "npm run build && npm run typeorm -- migration:run -d ./dist/db/config.js",
     "seed": "npm run build && node dist/db/seed.js",
     "discord:register": "npm run build && node dist/discord/registerCommands.js",
+    "worker:triage": "npm run build && node dist/workers/triage.js",
+    "worker:dead-letters": "npm run build && node dist/workers/deadLetters.js",
     "test:integration": "vitest run --project integration"
   },
   "keywords": [],
