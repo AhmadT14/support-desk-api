@@ -313,6 +313,54 @@ The unit tests cover the services and the auth helpers. They replace the reposit
 
 Integration tests (with a real PostgreSQL and HTTP requests) aren't set up yet.
 
+## Losing messages on purpose
+
+Before building the event bus properly, [scripts/lose-messages-demo.ts](scripts/lose-messages-demo.ts) shows three ways RabbitMQ loses messages when it's set up wrong. It uses its own exchange (`demo.events`) and queue (`demo.triage.durable`), so it doesn't touch the real topology. Run it with RabbitMQ up:
+
+```bash
+node --env-file=.env scripts/lose-messages-demo.ts <command>
+```
+
+| Command                        | What it does                                                        |
+| ------------------------------ | ------------------------------------------------------------------- |
+| `publish [count] [persistent]` | Publish `count` (default 5) `ticket.created` events, then exit      |
+| `consume-temp`                 | Consume from a temporary queue (`exclusive`, `autoDelete`)          |
+| `consume-durable`              | Consume from the durable queue, with manual `ack`                   |
+| `consume-noack`                | Consume from the durable queue with `noAck: true`, and always throw |
+
+### 1. Temporary queue
+
+Start `consume-temp`, stop it with Ctrl+C, run `publish 5`, then start `consume-temp` again.
+
+**What happened:** the consumer received nothing. All 5 messages were lost.
+
+**Why:** an `exclusive` / `autoDelete` queue belongs to the consumer's connection. When the consumer stopped, RabbitMQ deleted the queue. While it was down, no queue was bound to `ticket.created`, so the exchange had nowhere to route the 5 messages and dropped them (the publisher isn't told, since the messages aren't published with `mandatory`). When the consumer started again, it got a brand-new empty queue with a new name.
+
+### 2. Durable queue, non-persistent messages
+
+Start `consume-durable` once so the queue exists, then stop it. Run `publish 5` (without `persistent`). The 5 messages show as ready on `demo.triage.durable` in the management UI. Restart RabbitMQ with `docker compose restart rabbitmq`, then start `consume-durable`.
+
+**What happened:** the queue was still there after the restart, but it was empty. The consumer received nothing.
+
+**Why:** `durable` only makes the queue's definition survive a restart. The messages themselves are only written to disk if they're published with `persistent: true` (delivery mode 2). Non-persistent messages are kept in memory, so the restart wiped them. Running the same steps with `publish 5 persistent` keeps all 5 messages, and the consumer gets them after the restart. You need both: a durable queue and persistent messages.
+
+### 3. `noAck: true` and a failing handler
+
+Run `publish 1 persistent`, then start `consume-noack`. The handler logs the message and throws.
+
+**What happened:** the message was gone. It wasn't redelivered, and the queue was empty afterwards, even though the handler never finished its work.
+
+**Why:** with `noAck: true`, RabbitMQ treats a message as acknowledged the moment it sends it to the consumer, and deletes it from the queue straight away. The handler failing afterwards changes nothing, because the broker no longer has a copy to redeliver. With manual acks, a message that isn't acked goes back to the queue when the channel closes, so it isn't lost.
+
+### What the real event bus does instead
+
+Each failure above has a fix in Phase 2:
+
+- named **durable** queues declared in [src/bus/topology.ts](src/bus/topology.ts), so messages wait in the queue while a worker is down (case 1)
+- **persistent** messages, and **publisher confirms**, so a publish only counts once the broker has saved it (case 2)
+- **manual acks** sent only after the work is saved in PostgreSQL, so a crash means a redelivery, not a lost message (case 3)
+- **quorum queues** with `x-delivery-limit: 5` and a dead-letter exchange, so a message that keeps failing ends up in `support.dead` instead of looping forever
+
 ## Scripts
 
 | Script                                                   | What it does                                                          |
