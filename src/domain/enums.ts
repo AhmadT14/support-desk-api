@@ -55,3 +55,12 @@ export const REQUESTABLE_TICKET_STATUSES = [
 ] as const satisfies readonly TicketStatus[];
 export type RequestableTicketStatus =
   (typeof REQUESTABLE_TICKET_STATUSES)[number];
+
+export const TICKET_EVENT_TYPES = [
+  "ticket.created",
+  "ticket.triaged",
+  "ticket.assigned",
+  "ticket.resolved",
+  "ticket.sla_breached"
+] as const;
+export type TicketEventTypes = (typeof TICKET_EVENT_TYPES)[number];
