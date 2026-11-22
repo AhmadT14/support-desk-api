@@ -12,10 +12,28 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   EMAIL_TAKEN: 409,
   INVALID_STATUS_CHANGE: 409,
   ALREADY_REPLAYED: 409,
+  PAYLOAD_TOO_LARGE: 413,
   RATE_LIMITED: 429,
   DEPENDENCY_UNAVAILABLE: 503,
   INTERNAL_ERROR: 500,
   NOT_FOUND: 404
+};
+
+const BODY_PARSER_ERRORS: Record<string, { code: ErrorCode; message: string }> =
+  {
+    "entity.parse.failed": {
+      code: ERROR_CODES.VALIDATION_ERROR,
+      message: "Request body is not valid JSON"
+    },
+    "entity.too.large": {
+      code: ERROR_CODES.PAYLOAD_TOO_LARGE,
+      message: "Request body is too large"
+    }
+  };
+
+const UNREADABLE_BODY = {
+  code: ERROR_CODES.VALIDATION_ERROR,
+  message: "Request body could not be read"
 };
 
 type ErrorBody = {
@@ -31,76 +49,51 @@ export type FormattedError = {
   body: ErrorBody;
 };
 
+function formatted(
+  code: ErrorCode,
+  message: string,
+  details: unknown = {}
+): FormattedError {
+  return {
+    statusCode: STATUS_BY_CODE[code],
+    body: { error: { code, message, details } }
+  };
+}
+
 export function formatError(error: unknown): FormattedError {
   if (error instanceof AppError) {
-    return {
-      statusCode: STATUS_BY_CODE[error.code],
-      body: {
-        error: {
-          code: error.code,
-          message: error.message,
-          details: error.details
-        }
-      }
-    };
+    return formatted(error.code, error.message, error.details);
   }
 
   if (error instanceof ZodError) {
     return internalError();
   }
 
-  if (isErrorLike(error)) {
-    const statusCode = normaliseStatus(error.statusCode);
-    if (statusCode >= 500) {
-      return internalError();
-    }
-
-    return {
-      statusCode,
-      body: {
-        error: {
-          code: error.code ?? "ERROR",
-          message: error.message,
-          details: {}
-        }
-      }
-    };
+  if (isClientHttpError(error)) {
+    const known = error.type ? BODY_PARSER_ERRORS[error.type] : undefined;
+    const { code, message } = known ?? UNREADABLE_BODY;
+    return formatted(code, message);
   }
 
   return internalError();
 }
 
 function internalError(): FormattedError {
-  return {
-    statusCode: STATUS_BY_CODE.INTERNAL_ERROR,
-    body: {
-      error: {
-        code: ERROR_CODES.INTERNAL_ERROR,
-        message: "Internal Server Error",
-        details: {}
-      }
-    }
-  };
+  return formatted(ERROR_CODES.INTERNAL_ERROR, "Internal Server Error");
 }
 
-function normaliseStatus(statusCode: number | undefined): number {
-  if (statusCode === undefined || statusCode < 400 || statusCode > 599) {
-    return 500;
-  }
-
-  return statusCode;
-}
-
-type ErrorLike = {
-  code?: string;
-  statusCode?: number;
-  message: string;
+type HttpError = {
+  statusCode: number;
+  type?: string;
 };
 
-function isErrorLike(error: unknown): error is ErrorLike {
-  if (typeof error !== "object" || error === null || !("message" in error)) {
+function isClientHttpError(error: unknown): error is HttpError {
+  if (typeof error !== "object" || error === null) {
     return false;
   }
 
-  return typeof error.message === "string";
+  const { statusCode } = error as { statusCode?: unknown };
+  return (
+    typeof statusCode === "number" && statusCode >= 400 && statusCode < 500
+  );
 }

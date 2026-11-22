@@ -13,11 +13,12 @@ export function errorHandler(
     return;
   }
 
-  if (!(error instanceof AppError)) {
+  const { statusCode, body } = formatError(error);
+
+  if (!(error instanceof AppError) && statusCode >= 500) {
     console.error(error);
   }
 
-  const { statusCode, body } = formatError(error);
   response.status(statusCode).json(body);
 }
 

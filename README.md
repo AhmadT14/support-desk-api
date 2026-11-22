@@ -279,16 +279,17 @@ Every error has the same shape:
 }
 ```
 
-| Code                    | Status | When                                                                      |
-| ----------------------- | ------ | ------------------------------------------------------------------------- |
-| `VALIDATION_ERROR`      | 400    | the body, params or query are invalid (`details.issues` says which field) |
-| `UNAUTHORIZED`          | 401    | missing or invalid token, or a wrong login                                |
-| `INVALID_SIGNATURE`     | 401    | the Discord signature is missing or wrong                                 |
-| `FORBIDDEN`             | 403    | your role can't use this route                                            |
-| `TICKET_NOT_FOUND`      | 404    | no such ticket, or it isn't yours                                         |
-| `NOT_FOUND`             | 404    | no such route                                                             |
-| `INVALID_STATUS_CHANGE` | 409    | a status change that isn't allowed, or a message on a closed ticket       |
-| `INTERNAL_ERROR`        | 500    | anything unexpected (details are logged on the server, not returned)      |
+| Code                    | Status | When                                                                                                    |
+| ----------------------- | ------ | ------------------------------------------------------------------------------------------------------- |
+| `VALIDATION_ERROR`      | 400    | the body, params or query are invalid (`details.issues` says which field), or the body isn't valid JSON |
+| `UNAUTHORIZED`          | 401    | missing or invalid token, or a wrong login                                                              |
+| `INVALID_SIGNATURE`     | 401    | the Discord signature is missing or wrong                                                               |
+| `FORBIDDEN`             | 403    | your role can't use this route                                                                          |
+| `TICKET_NOT_FOUND`      | 404    | no such ticket, or it isn't yours                                                                       |
+| `NOT_FOUND`             | 404    | no such route                                                                                           |
+| `INVALID_STATUS_CHANGE` | 409    | a status change that isn't allowed, or a message on a closed ticket                                     |
+| `PAYLOAD_TOO_LARGE`     | 413    | the body is over the size limit (100 kB)                                                                |
+| `INTERNAL_ERROR`        | 500    | anything unexpected (details are logged on the server, not returned)                                    |
 
 ## Tests
 
