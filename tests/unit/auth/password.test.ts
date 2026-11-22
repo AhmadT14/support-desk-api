@@ -43,7 +43,7 @@ describe("verifyPassword", () => {
   );
 
   it("rejects a hash whose key has the wrong length", async () => {
-    const [salt] = (await hashPassword(PASSWORD)).split(":");
+    const [salt = ""] = (await hashPassword(PASSWORD)).split(":");
 
     await expect(verifyPassword(PASSWORD, `${salt}:abcd`)).resolves.toBe(false);
   });

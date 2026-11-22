@@ -242,6 +242,9 @@ async function seed(reset: boolean): Promise<void> {
 
     for (const [index, seedTicket] of TICKETS.entries()) {
       const customer = customers[index % customers.length];
+      if (!customer) {
+        throw new SeedError("No customers to give tickets to");
+      }
 
       const assignment = seedTicket.assignment;
       const agent = assignment ? agents[assignment.agent - 1] : undefined;

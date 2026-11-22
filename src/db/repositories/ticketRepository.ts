@@ -33,9 +33,9 @@ export async function insertDiscordTicket(
     [input.customerId, input.subject, input.sourceRef, input.discordToken]
   );
 
-  return rows.length > 0
-    ? manager.findOneByOrFail(Ticket, { id: rows[0].id })
-    : null;
+  const [row] = rows;
+
+  return row ? manager.findOneByOrFail(Ticket, { id: row.id }) : null;
 }
 
 export function findTicketBySourceRef(
