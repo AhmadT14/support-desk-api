@@ -16,7 +16,8 @@
     "migration:create": "npm run typeorm -- migration:create",
     "migrate": "npm run build && npm run typeorm -- migration:run -d ./dist/db/config.js",
     "seed": "npm run build && node dist/db/seed.js",
-    "discord:register": "npm run build && node dist/discord/registerCommands.js"
+    "discord:register": "npm run build && node dist/discord/registerCommands.js",
+    "test:integration": "vitest run --project integration"
   },
   "keywords": [],
   "author": "",
@@ -29,9 +30,12 @@
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
+    "@types/supertest": "^7.2.1",
     "eslint": "^10.14.0",
     "eslint-config-prettier": "^10.1.8",
     "prettier": "^3.9.10",
+    "supertest": "^7.3.2",
     "typescript": "~6.0",
     "typescript-eslint": "^8.72.1",
     "unplugin-swc": "^2.0.0",
