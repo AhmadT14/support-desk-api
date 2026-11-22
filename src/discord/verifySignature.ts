@@ -2,7 +2,6 @@ import type { NextFunction, Request, Response } from "express";
 import { verifyKey } from "discord-interactions";
 import { env } from "../config/envValidationSchema.js";
 import { InvalidSignatureError, ValidationError } from "../errors/appErrors.js";
-import { interactionSchema } from "./schemas.js";
 
 export async function verifyDiscordSignature(
   request: Request,
@@ -28,23 +27,11 @@ export async function verifyDiscordSignature(
     throw new InvalidSignatureError();
   }
 
-  let json: unknown;
   try {
-    json = JSON.parse(rawBody.toString("utf8"));
+    request.body = JSON.parse(rawBody.toString("utf8")) as unknown;
   } catch {
     throw new ValidationError("Request body is not valid JSON");
   }
 
-  const result = interactionSchema.safeParse(json);
-  if (!result.success) {
-    throw new ValidationError("Invalid interaction", {
-      issues: result.error.issues.map((issue) => ({
-        path: issue.path.map(String).join("."),
-        message: issue.message
-      }))
-    });
-  }
-
-  request.body = result.data;
   next();
 }

@@ -114,6 +114,18 @@ describe("POST /discord/interactions", () => {
     expect(await AppDataSource.getRepository(Ticket).count()).toBe(0);
   });
 
+  it("validates a signed body that doesn't match the interaction schema", async () => {
+    const response = await postSigned({ type: 1 });
+
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({
+      error: {
+        code: "VALIDATION_ERROR",
+        details: { issues: [{ path: "id" }] }
+      }
+    });
+  });
+
   it("rejects a request without signature headers", async () => {
     const response = await postInteraction(JSON.stringify(PING), {});
 
