@@ -17,13 +17,19 @@ const envSchema = databaseEnvSchema.extend({
   JWT_SECRET: z
     .string({ error: "is required" })
     .min(32, "must be at least 32 characters"),
-  JWT_EXPIRES_IN: z.string().default("1h"),
+  JWT_EXPIRES_IN: z
+    .string()
+    .regex(/^\d+[smhd]$/, "must be a number followed by s, m, h or d, like 1h")
+    .default("1h"),
 
   // Discord
-  DISCORD_APP_ID: z.string(),
-  DISCORD_PUBLIC_KEY: z.string(),
-  DISCORD_BOT_TOKEN: z.string(),
-  DISCORD_ALERTS_WEBHOOK_URL: z.url("must be a URL")
+  DISCORD_APP_ID: z.string().min(1),
+  DISCORD_PUBLIC_KEY: z
+    .string()
+    .min(1)
+    .regex(/^[0-9a-f]{64}$/i),
+  DISCORD_BOT_TOKEN: z.string().min(1),
+  DISCORD_ALERTS_WEBHOOK_URL: z.url("must be a URL").optional()
 });
 
 export const env = parseEnv(envSchema);
