@@ -165,10 +165,6 @@ export async function createTicketMessage(
   ticketId: string,
   body: CreateTicketMessageBody
 ): Promise<TicketMessageResponse> {
-  if (user.role === "admin") {
-    throw new TicketNotFoundError();
-  }
-
   const message = await AppDataSource.transaction(async (manager) => {
     const ticket = await findTicketForUpdate(
       manager,

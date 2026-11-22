@@ -67,6 +67,7 @@ ticketRouter.get(
 ticketRouter.post(
   "/tickets/:id/messages",
   authenticate,
+  requireRole(ROLE.CUSTOMER, ROLE.AGENT),
   validate({
     params: ticketIdParametersSchema,
     body: createTicketMessageSchema
