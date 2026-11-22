@@ -13,7 +13,7 @@ Phase 1 (setup and ticket intake) is built:
 - the Discord `/ticket` command, with signature checks and duplicate protection
 - migrations and a seed script
 
-Not built yet: the event bus and the workers (triage, assignment, notifier, SLA watcher, sweeper, event log, dead letters), signup, the admin endpoints, and the live dashboard. Until the assignment worker exists, every ticket stays `new`, so agents see no tickets and status changes return `409`.
+Not built yet: the event bus and the workers (triage, assignment, notifier, SLA watcher, sweeper, event log, dead letters), signup, the admin endpoints, and the live dashboard. Until the assignment worker exists, new tickets stay `new` with no agent. The seed adds a few assigned and resolved tickets so the agent endpoints can still be tried.
 
 ## Requirements
 
@@ -75,6 +75,18 @@ The seed creates 1 admin, 6 agents with different skills and languages, 5 custom
 | admin    | `admin@example.com`                               |
 | agent    | `agent1@example.com` … `agent6@example.com`       |
 | customer | `customer1@example.com` … `customer5@example.com` |
+
+15 tickets are `new` with no agent. The other 5 are already triaged and given to an agent with the matching skill, so you can try the agent endpoints by hand:
+
+| Ticket                            | Agent    | Status     |
+| --------------------------------- | -------- | ---------- |
+| Charged twice for my subscription | `agent1` | `assigned` |
+| App crashes when I upload a file  | `agent2` | `assigned` |
+| How do I change my email address? | `agent2` | `resolved` |
+| لا أستطيع تسجيل الدخول            | `agent3` | `assigned` |
+| Can't log in after password reset | `agent4` | `assigned` |
+
+An agent gets `404` for a ticket given to another agent, for example `agent1` opening "App crashes when I upload a file".
 
 The seed refuses to run on a database that already has users. To empty every table and seed again:
 

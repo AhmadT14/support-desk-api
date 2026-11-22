@@ -1,9 +1,15 @@
 import { hashPassword } from "../auth/password.js";
-import type { Category, Language } from "../domain/enums.js";
+import type {
+  Category,
+  Language,
+  Priority,
+  TicketStatus
+} from "../domain/enums.js";
 import { AppDataSource } from "./config.js";
 import { AgentSkill } from "./entities/AgentSkill.js";
 import { Ticket } from "./entities/Ticket.js";
 import { TicketMessage } from "./entities/TicketMessage.js";
+import { TriageResult } from "./entities/TriageResult.js";
 import { User } from "./entities/User.js";
 
 const SEED_PASSWORD = "Password123!";
@@ -41,10 +47,32 @@ const AGENT_SKILLS: Skill[][] = [
   ]
 ];
 
-const TICKETS: { subject: string; body: string }[] = [
+interface SeedAssignment {
+  agent: number;
+  status: Extract<TicketStatus, "assigned" | "resolved">;
+  category: Category;
+  priority: Priority;
+  language: Language;
+  agentReply?: string;
+}
+
+interface SeedTicket {
+  subject: string;
+  body: string;
+  assignment?: SeedAssignment;
+}
+
+const TICKETS: SeedTicket[] = [
   {
     subject: "Charged twice for my subscription",
-    body: "I was charged twice this month for the same plan. Please refund one of the payments."
+    body: "I was charged twice this month for the same plan. Please refund one of the payments.",
+    assignment: {
+      agent: 1,
+      status: "assigned",
+      category: "billing",
+      priority: "high",
+      language: "en"
+    }
   },
   {
     subject: "Invoice shows the wrong amount",
@@ -52,7 +80,14 @@ const TICKETS: { subject: string; body: string }[] = [
   },
   {
     subject: "Can't log in after password reset",
-    body: "I reset my password but the login page still says invalid credentials. I can't use my account at all."
+    body: "I reset my password but the login page still says invalid credentials. I can't use my account at all.",
+    assignment: {
+      agent: 4,
+      status: "assigned",
+      category: "account_access",
+      priority: "urgent",
+      language: "en"
+    }
   },
   {
     subject: "Account locked",
@@ -60,7 +95,14 @@ const TICKETS: { subject: string; body: string }[] = [
   },
   {
     subject: "App crashes when I upload a file",
-    body: "Every time I upload a PDF larger than 5 MB the app crashes with an error."
+    body: "Every time I upload a PDF larger than 5 MB the app crashes with an error.",
+    assignment: {
+      agent: 2,
+      status: "assigned",
+      category: "bug",
+      priority: "high",
+      language: "en"
+    }
   },
   {
     subject: "Export button not working",
@@ -76,7 +118,16 @@ const TICKETS: { subject: string; body: string }[] = [
   },
   {
     subject: "How do I change my email address?",
-    body: "How can I change the email on my account? You can reach me at sam.customer@example.com."
+    body: "How can I change the email on my account? You can reach me at sam.customer@example.com.",
+    assignment: {
+      agent: 2,
+      status: "resolved",
+      category: "how_to",
+      priority: "low",
+      language: "en",
+      agentReply:
+        "Go to Settings > Account > Email, enter the new address and confirm it from the email we send you."
+    }
   },
   {
     subject: "Where can I download my invoices?",
@@ -100,7 +151,14 @@ const TICKETS: { subject: string; body: string }[] = [
   },
   {
     subject: "لا أستطيع تسجيل الدخول",
-    body: "نسيت كلمة المرور ولم يصلني رمز التحقق. لا أستطيع الدخول إلى حسابي."
+    body: "نسيت كلمة المرور ولم يصلني رمز التحقق. لا أستطيع الدخول إلى حسابي.",
+    assignment: {
+      agent: 3,
+      status: "assigned",
+      category: "account_access",
+      priority: "urgent",
+      language: "ar"
+    }
   },
   {
     subject: "حسابي مقفل",
@@ -185,11 +243,23 @@ async function seed(reset: boolean): Promise<void> {
     for (const [index, seedTicket] of TICKETS.entries()) {
       const customer = customers[index % customers.length];
 
+      const assignment = seedTicket.assignment;
+      const agent = assignment ? agents[assignment.agent - 1] : undefined;
+
       const ticket = await manager.save(
         manager.create(Ticket, {
           customerId: customer.id,
           subject: seedTicket.subject,
-          source: "api"
+          source: "api",
+          ...(assignment && agent
+            ? {
+                status: assignment.status,
+                assigneeId: agent.id,
+                category: assignment.category,
+                priority: assignment.priority,
+                firstAgentReplyAt: assignment.agentReply ? new Date() : null
+              }
+            : {})
         })
       );
 
@@ -200,6 +270,34 @@ async function seed(reset: boolean): Promise<void> {
           body: seedTicket.body
         })
       );
+
+      if (!assignment || !agent) {
+        continue;
+      }
+
+      await manager.save(
+        manager.create(TriageResult, {
+          ticketId: ticket.id,
+          method: "rules",
+          category: assignment.category,
+          priority: assignment.priority,
+          language: assignment.language,
+          sentiment: "neutral",
+          summary: seedTicket.subject,
+          promptVersion: 1,
+          latencyMs: 0
+        })
+      );
+
+      if (assignment.agentReply) {
+        await manager.save(
+          manager.create(TicketMessage, {
+            ticketId: ticket.id,
+            authorId: agent.id,
+            body: assignment.agentReply
+          })
+        );
+      }
     }
   });
 
