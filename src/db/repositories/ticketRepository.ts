@@ -25,16 +25,13 @@ export async function insertDiscordTicket(
     discordToken: string;
   }
 ): Promise<Ticket | null> {
-  const result = await manager
-    .createQueryBuilder()
-    .insert()
-    .into(Ticket)
-    .values({ ...input, source: "discord" })
-    .orUpdate([], ["sourceRef"])
-    .returning("id")
-    .execute();
-
-  const rows = result.raw as { id: string }[];
+  const rows = await manager.query<{ id: string }[]>(
+    `INSERT INTO "tickets" ("customerId", "subject", "source", "sourceRef", "discordToken")
+     VALUES ($1, $2, 'discord', $3, $4)
+     ON CONFLICT ("sourceRef") DO NOTHING
+     RETURNING "id"`,
+    [input.customerId, input.subject, input.sourceRef, input.discordToken]
+  );
 
   return rows.length > 0
     ? manager.findOneByOrFail(Ticket, { id: rows[0].id })
@@ -125,7 +122,7 @@ export function findTickets(filter: TicketFilter): Promise<[Ticket[], number]> {
 
   return ticketRepository.findAndCount({
     where,
-    order: { createdAt: "DESC" },
+    order: { createdAt: "DESC", id: "DESC" },
     skip: (filter.page - 1) * filter.limit,
     take: filter.limit
   });

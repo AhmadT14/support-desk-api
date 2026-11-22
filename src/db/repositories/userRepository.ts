@@ -13,13 +13,12 @@ export async function findOrCreateDiscordCustomer(
   manager: EntityManager,
   discordUserId: string
 ): Promise<User> {
-  await manager
-    .createQueryBuilder()
-    .insert()
-    .into(User)
-    .values({ discordUserId, role: ROLE.CUSTOMER })
-    .orUpdate([], ["discordUserId"])
-    .execute();
+  await manager.query(
+    `INSERT INTO "users" ("discordUserId", "role")
+   VALUES ($1, $2)
+   ON CONFLICT ("discordUserId") DO NOTHING`,
+    [discordUserId, ROLE.CUSTOMER]
+  );
 
   return manager.findOneByOrFail(User, { discordUserId });
 }
