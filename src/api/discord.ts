@@ -4,7 +4,7 @@ import {
   InteractionResponseType,
   InteractionType
 } from "discord-interactions";
-import { ticketSchema } from "../domain/schemas.js";
+import { createTicketSchema } from "../domain/schemas.js";
 import { createDiscordTicket } from "../services/ticketService.js";
 import {
   DETAILS_OPTION,
@@ -61,7 +61,7 @@ discordRouter.post(
       return;
     }
 
-    const input = ticketSchema.safeParse({
+    const input = createTicketSchema.safeParse({
       subject: optionValue(interaction, SUBJECT_OPTION),
       body: optionValue(interaction, DETAILS_OPTION)
     });

@@ -3,7 +3,7 @@ import { verifyToken } from "../auth/jwt.js";
 import { jwtConfig } from "../auth/jwtConfig.js";
 import { UnauthorizedError } from "../errors/appErrors.js";
 
-export function authenticate(
+export function requireAuth(
   request: Request,
   _response: Response,
   next: NextFunction

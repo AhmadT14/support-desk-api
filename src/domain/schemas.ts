@@ -16,11 +16,11 @@ export const logInSchema = z.object({
 });
 export type LogInBody = z.infer<typeof logInSchema>;
 
-export const ticketSchema = z.object({
+export const createTicketSchema = z.object({
   subject: z.string().trim().min(1).max(200),
   body: z.string().min(1).max(5000)
 });
-export type CreateTicketBody = z.infer<typeof ticketSchema>;
+export type CreateTicketBody = z.infer<typeof createTicketSchema>;
 
 export const ticketIdParametersSchema = z.object({
   id: z.uuid()

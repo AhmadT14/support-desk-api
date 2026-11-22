@@ -1,6 +1,6 @@
 import express, { type Request, type Response } from "express";
 import { validate } from "../middlewares/validate.js";
-import { authenticate } from "../middlewares/requireAuth.js";
+import { requireAuth } from "../middlewares/requireAuth.js";
 import { requireRole } from "../middlewares/requireRole.js";
 import { ROLE } from "../domain/enums.js";
 import {
@@ -20,7 +20,7 @@ import {
   ticketIdParametersSchema,
   TicketQuery,
   ticketQuerySchema,
-  ticketSchema
+  createTicketSchema
 } from "../domain/schemas.js";
 import { AuthUser } from "../auth/jwt.js";
 
@@ -28,9 +28,9 @@ export const ticketRouter = express.Router();
 
 ticketRouter.post(
   "/tickets",
-  authenticate,
+  requireAuth,
   requireRole(ROLE.CUSTOMER),
-  validate({ body: ticketSchema }),
+  validate({ body: createTicketSchema }),
   async (req: Request, res: Response) => {
     const ticket = await createTicket(
       req.user as AuthUser,
@@ -42,7 +42,7 @@ ticketRouter.post(
 
 ticketRouter.get(
   "/tickets/:id",
-  authenticate,
+  requireAuth,
   validate({ params: ticketIdParametersSchema }),
   async (req: Request, res: Response) => {
     const { id } = req.params as TicketIdParameters;
@@ -53,7 +53,7 @@ ticketRouter.get(
 
 ticketRouter.get(
   "/tickets",
-  authenticate,
+  requireAuth,
   validate({ query: ticketQuerySchema }),
   async (req: Request, res: Response) => {
     const tickets = await getTickets(
@@ -66,7 +66,7 @@ ticketRouter.get(
 
 ticketRouter.post(
   "/tickets/:id/messages",
-  authenticate,
+  requireAuth,
   requireRole(ROLE.CUSTOMER, ROLE.AGENT),
   validate({
     params: ticketIdParametersSchema,
@@ -85,7 +85,7 @@ ticketRouter.post(
 
 ticketRouter.patch(
   "/tickets/:id/status",
-  authenticate,
+  requireAuth,
   requireRole(ROLE.AGENT, ROLE.ADMIN),
   validate({
     params: ticketIdParametersSchema,
