@@ -22,7 +22,7 @@ let currentSubscribeChannel: Channel | undefined;
 let connected = false;
 let blocked = false;
 
-function errorMessage(error: unknown): string {
+export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -288,4 +288,11 @@ async function consumeQueue<T>(
 export async function stopConsuming(): Promise<void> {
   await subscribeChannel?.cancelAll();
   await Promise.all(inFlight);
+}
+
+export async function pingRabbitMq(): Promise<void> {
+  if (!publishChannel || isKnownDown()) {
+    throw new DependencyUnavailable("RabbitMQ is not available");
+  }
+  await publishChannel.checkExchange(EVENTS_EXCHANGE);
 }

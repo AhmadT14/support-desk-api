@@ -1,6 +1,5 @@
-import { isKnownDown } from "../bus/eventBus.js";
+import { pingRabbitMq, errorMessage } from "../bus/eventBus.js";
 import { AppDataSource } from "../db/config.js";
-
 export type DependencyStatus = "up" | "down";
 
 export interface HealthReport {
@@ -9,6 +8,7 @@ export interface HealthReport {
 }
 
 const POSTGRES_CHECK_TIMEOUT_MS = 2000;
+const RABBITMQ_CHECK_TIMEOUT_MS = 2000;
 
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -41,13 +41,19 @@ async function checkPostgres(): Promise<DependencyStatus> {
   }
 }
 
-function checkRabbitMq(): DependencyStatus {
-  return isKnownDown() ? "down" : "up";
+async function checkRabbitMq(): Promise<DependencyStatus> {
+  try {
+    await withTimeout(pingRabbitMq(), RABBITMQ_CHECK_TIMEOUT_MS);
+    return "up";
+  } catch (error) {
+    console.warn("Health check: RabbitMQ is down:", errorMessage(error));
+    return "down";
+  }
 }
 
 export async function checkHealth(): Promise<HealthReport> {
   return {
     postgres: await checkPostgres(),
-    rabbitmq: checkRabbitMq()
+    rabbitmq: await checkRabbitMq()
   };
 }
