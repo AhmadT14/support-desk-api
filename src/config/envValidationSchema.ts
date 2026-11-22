@@ -29,7 +29,10 @@ const envSchema = databaseEnvSchema.extend({
     .min(1)
     .regex(/^[0-9a-f]{64}$/i),
   DISCORD_BOT_TOKEN: z.string().min(1),
-  DISCORD_ALERTS_WEBHOOK_URL: z.url("must be a URL").optional()
+  DISCORD_ALERTS_WEBHOOK_URL: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.url("must be a URL").optional()
+  )
 });
 
 export const env = parseEnv(envSchema);

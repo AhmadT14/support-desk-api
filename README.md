@@ -40,16 +40,16 @@ cp .env.example .env
 
 Then fill it in:
 
-| Variable                     | What to put                                                                                                                                                                                          |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DB_*`                       | Keep the defaults, or change them. Docker Compose creates the database with these values.                                                                                                            |
-| `RABBITMQ_*`                 | Keep the defaults. Docker Compose creates the RabbitMQ user with these values. For now only `/health` uses them.                                                                                     |
-| `JWT_SECRET`                 | A random string of at least 32 characters. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`                                                              |
-| `JWT_EXPIRES_IN`             | How long a login lasts, for example `1h`.                                                                                                                                                            |
-| `DISCORD_APP_ID`             | Developer Portal → your app → General Information → Application ID                                                                                                                                   |
-| `DISCORD_PUBLIC_KEY`         | Developer Portal → your app → General Information → Public Key                                                                                                                                       |
-| `DISCORD_BOT_TOKEN`          | Developer Portal → your app → Bot → Reset Token                                                                                                                                                      |
-| `DISCORD_ALERTS_WEBHOOK_URL` | A channel webhook URL (Discord channel → Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL). Staff alerts aren't sent yet, but the app won't start unless this is a valid URL. |
+| Variable                     | What to put                                                                                                                                                                                            |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DB_*`                       | Keep the defaults, or change them. Docker Compose creates the database with these values.                                                                                                              |
+| `RABBITMQ_*`                 | Keep the defaults. Docker Compose creates the RabbitMQ user with these values. For now only `/health` uses them.                                                                                       |
+| `JWT_SECRET`                 | A random string of at least 32 characters. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`                                                                |
+| `JWT_EXPIRES_IN`             | How long a login lasts, for example `1h`.                                                                                                                                                              |
+| `DISCORD_APP_ID`             | Developer Portal → your app → General Information → Application ID                                                                                                                                     |
+| `DISCORD_PUBLIC_KEY`         | Developer Portal → your app → General Information → Public Key                                                                                                                                         |
+| `DISCORD_BOT_TOKEN`          | Developer Portal → your app → Bot → Reset Token                                                                                                                                                        |
+| `DISCORD_ALERTS_WEBHOOK_URL` | A channel webhook URL (Discord channel → Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL). Optional for now: staff alerts aren't sent yet. Leave it empty, or set a valid URL. |
 
 The app checks every variable when it starts. If one is missing or wrong, it prints which one and exits.
 
