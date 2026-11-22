@@ -5,6 +5,7 @@ import { createApp } from "../../src/createApp.js";
 import { AppDataSource } from "../../src/db/config.js";
 import { Ticket } from "../../src/db/entities/Ticket.js";
 import { TicketMessage } from "../../src/db/entities/TicketMessage.js";
+import { User } from "../../src/db/entities/User.js";
 
 const keys = await vi.hoisted(async () => {
   const crypto = await import("node:crypto");
@@ -141,5 +142,26 @@ describe("POST /discord/interactions", () => {
     expect(second.body).toEqual(first.body);
     expect(await AppDataSource.getRepository(Ticket).count()).toBe(1);
     expect(await AppDataSource.getRepository(TicketMessage).count()).toBe(1);
+  });
+
+  it("reuses the customer when the same Discord user opens a second ticket", async () => {
+    const first = await postSigned(ticketCommand("interaction-a"));
+    const second = await postSigned(ticketCommand("interaction-b"));
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+
+    const users = await AppDataSource.getRepository(User).findBy({
+      discordUserId: "discord-user-1"
+    });
+    const tickets = await AppDataSource.getRepository(Ticket).find();
+
+    expect(users).toHaveLength(1);
+    expect(tickets).toHaveLength(2);
+    expect(tickets.map((ticket) => ticket.customerId)).toEqual([
+      users[0]?.id,
+      users[0]?.id
+    ]);
+    expect(await AppDataSource.getRepository(TicketMessage).count()).toBe(2);
   });
 });
