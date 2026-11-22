@@ -10,9 +10,10 @@ import {
   DETAILS_OPTION,
   SUBJECT_OPTION,
   TICKET_COMMAND_NAME
-} from "./commands.js";
-import type { Interaction } from "./schemas.js";
-import { verifyDiscordSignature } from "./verifySignature.js";
+} from "../discord/commands.js";
+import { interactionSchema, type Interaction } from "../discord/schemas.js";
+import { verifyDiscordSignature } from "../discord/verifySignature.js";
+import { validate } from "../middlewares/validate.js";
 
 export const discordRouter = express.Router();
 
@@ -39,6 +40,7 @@ discordRouter.post(
   "/discord/interactions",
   express.raw({ type: "application/json" }),
   verifyDiscordSignature,
+  validate({ body: interactionSchema }),
   async (req: Request, res: Response) => {
     const interaction = req.body as Interaction;
 

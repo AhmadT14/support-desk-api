@@ -4,7 +4,7 @@ import {
   signToken,
   verifyToken,
   type JwtConfig
-} from "../../../src/api/auth/jwt.js";
+} from "../../../src/auth/jwt.js";
 import { UnauthorizedError } from "../../../src/errors/appErrors.js";
 
 const config: JwtConfig = {

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { verifyToken } from "../../../src/api/auth/jwt.js";
-import { hashPassword } from "../../../src/api/auth/password.js";
+import { verifyToken } from "../../../src/auth/jwt.js";
+import { hashPassword } from "../../../src/auth/password.js";
 import type { User } from "../../../src/db/entities/User.js";
 import { findUserByEmail } from "../../../src/db/repositories/userRepository.js";
 import { UnauthorizedError } from "../../../src/errors/appErrors.js";
@@ -14,7 +14,7 @@ const jwtConfig = vi.hoisted(() => ({
 vi.mock("../../../src/db/repositories/userRepository.js", () => ({
   findUserByEmail: vi.fn()
 }));
-vi.mock("../../../src/api/auth/jwtConfig.js", () => ({ jwtConfig }));
+vi.mock("../../../src/auth/jwtConfig.js", () => ({ jwtConfig }));
 
 const PASSWORD = "Password123!";
 const INVALID_LOGIN_MESSAGE = "Invalid email or password";

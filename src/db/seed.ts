@@ -1,4 +1,4 @@
-import { hashPassword } from "../api/auth/password.js";
+import { hashPassword } from "../auth/password.js";
 import type { Category, Language } from "../domain/enums.js";
 import { AppDataSource } from "./config.js";
 import { AgentSkill } from "./entities/AgentSkill.js";

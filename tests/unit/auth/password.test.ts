@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   hashPassword,
   verifyPassword
-} from "../../../src/api/auth/password.js";
+} from "../../../src/auth/password.js";
 
 const PASSWORD = "Password123!";
 

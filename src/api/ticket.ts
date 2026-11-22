@@ -22,7 +22,7 @@ import {
   ticketQuerySchema,
   ticketSchema
 } from "../domain/schemas.js";
-import { AuthUser } from "./auth/jwt.js";
+import { AuthUser } from "../auth/jwt.js";
 
 export const ticketRouter = express.Router();
 

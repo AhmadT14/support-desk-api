@@ -1,5 +1,5 @@
-import { signToken } from "../../src/api/auth/jwt.js";
-import { jwtConfig } from "../../src/api/auth/jwtConfig.js";
+import { signToken } from "../../src/auth/jwt.js";
+import { jwtConfig } from "../../src/auth/jwtConfig.js";
 import { AppDataSource } from "../../src/db/config.js";
 import { Ticket } from "../../src/db/entities/Ticket.js";
 import { TicketMessage } from "../../src/db/entities/TicketMessage.js";

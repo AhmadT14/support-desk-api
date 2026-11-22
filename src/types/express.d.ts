@@ -1,4 +1,4 @@
-import type { AuthUser } from "../api/auth/jwt.js";
+import type { AuthUser } from "../auth/jwt.js";
 
 declare global {
   namespace Express {

@@ -2,7 +2,7 @@ import express, { type Express } from "express";
 import { authRouter } from "./api/auth.js";
 import { healthRouter } from "./api/health.js";
 import { ticketRouter } from "./api/ticket.js";
-import { discordRouter } from "./discord/api.js";
+import { discordRouter } from "./api/discord.js";
 import { errorHandler, notFoundHandler } from "./errors/errorhandler.js";
 
 export function createApp(): Express {

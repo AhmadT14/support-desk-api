@@ -1,4 +1,4 @@
-import { env } from "../../config/envValidationSchema.js";
+import { env } from "../config/envValidationSchema.js";
 import type { JwtConfig } from "./jwt.js";
 
 export const jwtConfig: JwtConfig = {

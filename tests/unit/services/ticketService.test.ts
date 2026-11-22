@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AuthUser } from "../../../src/api/auth/jwt.js";
+import type { AuthUser } from "../../../src/auth/jwt.js";
 import type { Ticket } from "../../../src/db/entities/Ticket.js";
 import type { TicketMessage } from "../../../src/db/entities/TicketMessage.js";
 import type { TriageResult } from "../../../src/db/entities/TriageResult.js";

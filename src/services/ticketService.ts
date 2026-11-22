@@ -1,4 +1,4 @@
-import type { AuthUser } from "../api/auth/jwt.js";
+import type { AuthUser } from "../auth/jwt.js";
 import { findOrCreateDiscordCustomer } from "../db/repositories/userRepository.js";
 import {
   findTicketById,

@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
-import { verifyToken } from "../api/auth/jwt.js";
-import { jwtConfig } from "../api/auth/jwtConfig.js";
+import { verifyToken } from "../auth/jwt.js";
+import { jwtConfig } from "../auth/jwtConfig.js";
 import { UnauthorizedError } from "../errors/appErrors.js";
 
 export function authenticate(

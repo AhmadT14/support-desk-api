@@ -1,7 +1,7 @@
 import jwt from "jsonwebtoken";
 import { z } from "zod";
-import { ROLES, type Role } from "../../domain/enums.js";
-import { UnauthorizedError } from "../../errors/appErrors.js";
+import { ROLES, type Role } from "../domain/enums.js";
+import { UnauthorizedError } from "../errors/appErrors.js";
 
 const ALGORITHM = "HS256";
 
