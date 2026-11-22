@@ -24,7 +24,7 @@ import { User } from "./User.js";
 
 @Entity("tickets")
 @Index("IDX_tickets_customer_created", ["customerId", "createdAt"])
-@Index("IDX_tickets_assignee_status", ["assigneeId", "status"])
+@Index("IDX_tickets_assignee_created", ["assigneeId", "createdAt"])
 @Index("IDX_tickets_status_updated", ["status", "updatedAt"])
 @Index("IDX_tickets_created_unpublished", ["createdAt"], {
   where: `"createdEventPublishedAt" IS NULL`
@@ -33,6 +33,7 @@ import { User } from "./User.js";
   where: `"status" IN ('triaged', 'assigned') AND "slaBreachedAt" IS NULL AND "firstAgentReplyAt" IS NULL`
 })
 @Index("IDX_tickets_waiting_queue", { synchronize: false })
+@Index("IDX_tickets_created_id", ["createdAt", "id"])
 @Check(
   "CHK_tickets_assignee_matches_status",
   `("status" IN ('new', 'triaged')) = ("assigneeId" IS NULL)`
