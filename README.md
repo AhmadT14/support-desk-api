@@ -125,11 +125,11 @@ npm run worker:dead-letters
 | Worker         | Queue          | What it does                                                                    |
 | -------------- | -------------- | ------------------------------------------------------------------------------- |
 | `triage`       | `triage.q`     | A stub for now: records each `ticket.created` in `processed_events` and logs it |
-| `dead-letters` | `support.dead` | Saves every message that failed 5 times (or was invalid) to `dead_letters`      |
+| `dead-letters` | `support.dead` | Saves every message that failed 6 times (or was invalid) to `dead_letters`      |
 
 The API and the workers can start in any order. Each one declares the whole RabbitMQ topology when it connects. If RabbitMQ goes down, they reconnect by themselves when it comes back. Ctrl+C (or `SIGTERM`) stops taking new messages, finishes the current ones, then closes.
 
-To see dead-lettering, start the triage worker with `TRIAGE_FAIL=1`. Every message then fails, and after 5 tries it ends up in `dead_letters`:
+To see dead-lettering, start the triage worker with `TRIAGE_FAIL=1`. Every message then fails, and after 6 tries (the first + 5 retries) it ends up in `dead_letters`:
 
 ```bash
 TRIAGE_FAIL=1 npm run worker:triage
@@ -343,7 +343,7 @@ curl "$BASE/admin/dead-letters?page=1&limit=10" \
 }
 ```
 
-`reason` is `delivery_limit` (it failed 5 times) or `rejected` (it was invalid).
+`reason` is `delivery_limit` (it failed 6 times: the first try + 5 retries) or `rejected` (it was invalid).
 
 ### `POST /admin/dead-letters/:id/replay`
 
@@ -412,6 +412,7 @@ They send HTTP requests to the app and use a real PostgreSQL. They don't need Ra
 - Discord: signatures, PING, creating tickets and duplicate interactions
 - Body-parser errors: invalid JSON and bodies over the size limit
 - Idempotent consumers: the same event delivered twice gives one result
+- Dead-letter endpoints: access, paging and replay
 
 ## Losing messages on purpose
 

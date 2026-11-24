@@ -497,9 +497,9 @@ basic.reject (requeue)             counts         counts
 connection / channel lost          counts         counts
 ```
 
-Up to 4.2, a 30 s PostgreSQL outage with "backoff then nack" would use up all 5 attempts and send the whole backlog to `support.dead`. On 4.3+ that doesn't happen, but a nack also never dead-letters. So §7 uses nack only when a dependency is down, and reject for everything else. Moving to another minor version means checking this table again (see https://www.rabbitmq.com/docs/nack and the 4.3 release notes).
+Up to 4.2, a 30 s PostgreSQL outage with "backoff then nack" would use up every attempt and send the whole backlog to `support.dead`. On 4.3+ that doesn't happen, but a nack also never dead-letters. So §7 uses nack only when a dependency is down, and reject for everything else. Moving to another minor version means checking this table again (see https://www.rabbitmq.com/docs/nack and the 4.3 release notes).
 
-`x-delivery-limit: 5` is set on every work queue on purpose. The 4.x default is 20.
+`x-delivery-limit: 5` is set on every work queue on purpose. It allows 5 redeliveries, so a message is tried 6 times. The 4.x default is 20.
 
 ## 5. Flow
 
@@ -992,7 +992,7 @@ unexpected error (anything else the handler throws: a bug, a constraint violatio
   wait min(2 ^ x-delivery-count, 30) s, then reject with requeue = true
   reject counts: after 5 deliveries the quorum queue dead-letters the message
   (reason = delivery_limit), so a poison message can't loop forever
-  this is the Phase 2 test: a message that always throws ends up in dead_letters after 5 tries
+  this is the Phase 2 test: a message that always throws ends up in dead_letters after 6 tries (the first + 5 retries)
 
 connection lost while holding a message
   counts as one attempt (any version). A message survives 4 drops.
