@@ -12,7 +12,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await AppDataSource.query(
-    `TRUNCATE "ticket_messages", "triage_results", "tickets", "agent_skills", "users" RESTART IDENTITY CASCADE`
+    `TRUNCATE "ticket_messages", "triage_results", "tickets", "agent_skills", "users", "processed_events", "event_log", "dead_letters" RESTART IDENTITY CASCADE`
   );
 });
 
