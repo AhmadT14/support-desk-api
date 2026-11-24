@@ -3,6 +3,7 @@ import { AppDataSource } from "../../src/db/config.js";
 
 vi.mock("../../src/bus/eventBus.js", () => ({
   publishInBackground: vi.fn(),
+  publishToQueue: vi.fn(() => Promise.resolve()),
   isKnownDown: vi.fn(() => true)
 }));
 
