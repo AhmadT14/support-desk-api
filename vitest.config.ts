@@ -13,7 +13,15 @@ export default defineConfig({
       DB_NAME: testDbName,
       JWT_SECRET: "test-secret-that-is-at-least-32-characters",
       PORT: "3000",
-      TZ: "UTC"
+      TZ: "UTC",
+      RABBITMQ_HOST: "localhost",
+      RABBITMQ_PORT: "5672",
+      RABBITMQ_USERNAME: "support",
+      RABBITMQ_PASSWORD: "support",
+      DISCORD_APP_ID: "test-app",
+      DISCORD_BOT_TOKEN: "test-token",
+      DISCORD_PUBLIC_KEY: "0".repeat(64),
+      DISCORD_ALERTS_WEBHOOK_URL: ""
     },
     coverage: {
       provider: "v8",
