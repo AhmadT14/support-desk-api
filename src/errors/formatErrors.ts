@@ -1,4 +1,3 @@
-import { ZodError } from "zod";
 import { AppError } from "./appErrors.js";
 import { ERROR_CODES, type ErrorCode } from "../domain/constants.js";
 
@@ -30,6 +29,8 @@ const BODY_PARSER_ERRORS: Record<string, { code: ErrorCode; message: string }> =
       message: "Request body is too large"
     }
   };
+
+const BODY_ERROR_TYPE = /^(entity|charset|encoding|request)\./;
 
 const UNREADABLE_BODY = {
   code: ERROR_CODES.VALIDATION_ERROR,
@@ -65,11 +66,7 @@ export function formatError(error: unknown): FormattedError {
     return formatted(error.code, error.message, error.details);
   }
 
-  if (error instanceof ZodError) {
-    return internalError();
-  }
-
-  if (isClientHttpError(error)) {
+  if (isBodyParserError(error)) {
     const known = error.type ? BODY_PARSER_ERRORS[error.type] : undefined;
     const { code, message } = known ?? UNREADABLE_BODY;
     return formatted(code, message);
@@ -82,18 +79,22 @@ function internalError(): FormattedError {
   return formatted(ERROR_CODES.INTERNAL_ERROR, "Internal Server Error");
 }
 
-type HttpError = {
+type BodyParserError = {
   statusCode: number;
   type?: string;
+  code?: string;
 };
 
-function isClientHttpError(error: unknown): error is HttpError {
+function isBodyParserError(error: unknown): error is BodyParserError {
   if (typeof error !== "object" || error === null) {
     return false;
   }
 
-  const { statusCode } = error as { statusCode?: unknown };
-  return (
-    typeof statusCode === "number" && statusCode >= 400 && statusCode < 500
-  );
+  const { statusCode, type, code } = error as Record<string, unknown>;
+  const isClientError =
+    typeof statusCode === "number" && statusCode >= 400 && statusCode < 500;
+  const isBodyType = typeof type === "string" && BODY_ERROR_TYPE.test(type);
+  const isBadCompression = typeof code === "string" && code.startsWith("Z_");
+
+  return isClientError && (isBodyType || isBadCompression);
 }
