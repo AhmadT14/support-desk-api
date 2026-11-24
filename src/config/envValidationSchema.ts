@@ -26,8 +26,10 @@ const envSchema = databaseEnvSchema.extend({
   DISCORD_APP_ID: z.string().min(1),
   DISCORD_PUBLIC_KEY: z
     .string()
-    .min(1)
-    .regex(/^[0-9a-f]{64}$/i),
+    .regex(
+      /^[0-9a-f]{64}$/i,
+      "must be the 64-character hex Public Key from the Developer Portal"
+    ),
   DISCORD_BOT_TOKEN: z.string().min(1),
   DISCORD_ALERTS_WEBHOOK_URL: z.preprocess(
     (value) => (value === "" ? undefined : value),
