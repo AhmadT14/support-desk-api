@@ -135,6 +135,12 @@ To see dead-lettering, start the triage worker with `TRIAGE_FAIL=1`. Every messa
 TRIAGE_FAIL=1 npm run worker:triage
 ```
 
+To make each message slow, so you can restart RabbitMQ or kill the worker in the middle of one, set `TRIAGE_DELAY_MS`:
+
+```bash
+TRIAGE_DELAY_MS=2000 npm run worker:triage
+```
+
 ## Discord setup
 
 Do this once the API is running.
@@ -285,7 +291,7 @@ curl -X POST "$BASE/tickets/$TICKET_ID/messages" \
   -d '{"body":"Any update?"}'
 ```
 
-`201` with the message. A closed ticket gives `409`. Admins get `404`, since they can read every ticket but don't post on them.
+`201` with the message. A closed ticket gives `409`. Admins get `403`, since they can read every ticket but don't post on them.
 
 ### `PATCH /tickets/:id/status`
 
@@ -387,7 +393,25 @@ npm run test:unit
 
 The unit tests cover the services and the auth helpers, including idempotent consumers (the same event delivered twice gives one result) and dead-letter saving and replay. They replace the repositories, the database transaction and RabbitMQ with fakes, so they need no database, no broker and no `.env`.
 
-Integration tests (with a real PostgreSQL and HTTP requests) aren't set up yet.
+### Integration tests
+
+```bash
+docker compose up -d db
+npm run test:integration
+```
+
+They send HTTP requests to the app and use a real PostgreSQL. They don't need RabbitMQ.
+
+**Database:** they use `<DB_NAME>_test` (or `TEST_DB_NAME`, which must end in `_test`). `globalSetup` creates the database if it's missing, then drops its whole schema and runs the migrations on every run, so don't keep data in it.
+
+**Environment:** only the `DB_*` values (and the optional `TEST_DB_NAME`) come from `.env`. The other required values are fixed in [vitest.config.ts](vitest.config.ts), and the Discord test generates its own public key.
+
+**What they cover:**
+
+- Ticket scoping: `404` for another customer's or agent's ticket, `403` for actions the role can't do, and filtered ticket lists
+- Discord: signatures, PING, creating tickets and duplicate interactions
+- Body-parser errors: invalid JSON and bodies over the size limit
+- Idempotent consumers: the same event delivered twice gives one result
 
 ## Losing messages on purpose
 
@@ -450,6 +474,7 @@ Each failure above has a fix in Phase 2:
 | `npm run worker:triage`                                  | Build, then start the (stub) triage worker                            |
 | `npm run worker:dead-letters`                            | Build, then start the dead-letter worker                              |
 | `npm run test:unit`                                      | Run the unit tests                                                    |
+| `npm run test:integration`                               | Run the integration tests (needs PostgreSQL)                          |
 | `npm run typecheck`                                      | Type-check without building                                           |
 | `npm run lint`                                           | Run ESLint                                                            |
 | `npm run prettier:write`                                 | Format every file                                                     |

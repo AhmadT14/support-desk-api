@@ -230,7 +230,7 @@ Notes:
 - `POST /tickets/:id/messages`: when the author is the ticket's agent and `firstAgentReplyAt` is null, it is set to `now()` with a guarded `UPDATE ... WHERE "firstAgentReplyAt" IS NULL`. Customer messages never set it.
 - Discord-only customers have no password, so they can't log in. They only use `/ticket`.
 - `POST /discord/interactions` answers a correctly signed request with `200` even when it can't use it: an unknown command, or `/ticket` options that fail `ticketSchema`, get an ephemeral message saying what is wrong. Discord shows an error to the user for any non-200 answer, so the message is the only way to tell them. `400` is only for a signed body that isn't valid JSON or isn't an interaction.
-- `POST /tickets/:id/messages` from an admin -> 404 `TICKET_NOT_FOUND`. Admins read every ticket but don't post on them.
+- `POST /tickets/:id/messages` from an admin -> 403 `FORBIDDEN`. Admins read every ticket but don't post on them.
 - `GET /admin/ai/usage`:
   - `from` and `to` are dates, and **both are inclusive**: the range is `createdAt >= from AND createdAt < to + 1 day`. Defaults: `to` = today, `from` = `to` - 29 days. `from > to` -> 400.
   - `calls` and `totalCostMicroUsd` come from `ai_calls` (`count(*)`, `sum(costMicroUsd)`).
@@ -275,7 +275,7 @@ GET   /health                           503
 POST  /tickets                          400, 401, 403, 503
 GET   /tickets/:id                      400, 401, 404, 503
 GET   /tickets?status=&priority=        400, 401, 503
-POST  /tickets/:id/messages             400, 401, 404, 409, 503
+POST  /tickets/:id/messages             400, 401, 403, 404, 409, 503
 PATCH /tickets/:id/status               400, 401, 403, 404, 409, 503
 POST  /discord/interactions             400, 401
 GET   /admin/dead-letters               400, 401, 403, 503
