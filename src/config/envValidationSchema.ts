@@ -36,7 +36,10 @@ const envSchema = databaseEnvSchema.extend({
     z.url("must be a URL").optional()
   ),
   //LLM
-  LLM_API_KEY: z.string().min(1).optional()
+  LLM_API_KEY: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(1).optional()
+  )
 });
 
 export const env = parseEnv(envSchema);
