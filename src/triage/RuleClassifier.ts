@@ -7,10 +7,15 @@ import { findSentiment } from "./sentiment.js";
 import { maskPersonalData } from "./mask.js";
 
 const MAX_SUMMARY_LENGTH = 280;
+const BODY_PREVIEW_LENGTH = 200;
 
 function summarize(ticket: TicketInput): string {
-  const text = ticket.subject.trim() || ticket.body.trim() || "Empty ticket";
-  return maskPersonalData(text).slice(0, MAX_SUMMARY_LENGTH);
+  const subject = maskPersonalData(ticket.subject.trim());
+  const body = maskPersonalData(ticket.body.trim())
+    .slice(0, BODY_PREVIEW_LENGTH)
+    .trim();
+  const text = [subject, body].filter((part) => part.length > 0).join(" — ");
+  return (text || "Empty ticket").slice(0, MAX_SUMMARY_LENGTH);
 }
 
 export class RuleClassifier implements TicketClassifier {
