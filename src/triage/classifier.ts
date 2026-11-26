@@ -18,6 +18,7 @@ export const triageSchema = z.strictObject({
 export type Triage = z.infer<typeof triageSchema> & { method: Method };
 
 export interface TicketInput {
+  ticketId: string;
   subject: string;
   body: string;
 }
