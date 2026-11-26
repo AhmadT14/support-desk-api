@@ -46,6 +46,7 @@
     "vitest": "^5.1.0"
   },
   "dependencies": {
+    "@google/genai": "^3.6.1",
     "amqp-connection-manager": "^5.0.1",
     "amqplib": "^2.4.0",
     "discord-interactions": "^4.4.0",
