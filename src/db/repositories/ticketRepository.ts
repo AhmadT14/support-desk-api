@@ -9,6 +9,9 @@ import { AppDataSource } from "../config.js";
 import { Ticket } from "../entities/Ticket.js";
 import { TicketMessage } from "../entities/TicketMessage.js";
 import { TriageResult } from "../entities/TriageResult.js";
+import { Triage } from "../../triage/classifier.js";
+import { PROMPT_VERSION } from "../../triage/prompt.js";
+import { slaDueAt } from "../../domain/sla.js";
 
 const ticketRepository = AppDataSource.getRepository(Ticket);
 const ticketMessageRepository = AppDataSource.getRepository(TicketMessage);
@@ -174,4 +177,59 @@ export function findNewUnPublishedTickets(): Promise<Ticket[]> {
     order: { createdAt: "ASC" },
     take: UNPUBLISHED_TICKETS_LIMIT
   });
+}
+
+export async function findTicketForTriage(
+  ticketId: string
+): Promise<{ ticket: Ticket; body: string } | null> {
+  const ticket = await ticketRepository.findOneBy({ id: ticketId });
+  if (!ticket) return null;
+
+  const first = await ticketMessageRepository.findOne({
+    where: { ticketId },
+    order: { createdAt: "ASC", id: "ASC" }
+  });
+  return { ticket, body: first?.body ?? "" };
+}
+
+export async function saveTriage(
+  manager: EntityManager,
+  ticket: Ticket,
+  triage: Triage,
+  latencyMs: number
+): Promise<void> {
+  await manager
+    .createQueryBuilder()
+    .insert()
+    .into(TriageResult)
+    .values({
+      ticketId: ticket.id,
+      method: triage.method,
+      category: triage.category,
+      priority: triage.priority,
+      language: triage.language,
+      sentiment: triage.sentiment,
+      summary: triage.summary,
+      promptVersion: PROMPT_VERSION,
+      latencyMs
+    })
+    .orIgnore()
+    .execute();
+
+  await manager.update(
+    Ticket,
+    { id: ticket.id, status: "new" },
+    {
+      category: triage.category,
+      priority: triage.priority,
+      slaDueAt: slaDueAt(ticket.createdAt, triage.priority),
+      status: "triaged"
+    }
+  );
+}
+
+export function findTriageResult(
+  ticketId: string
+): Promise<TriageResult | null> {
+  return triageResultRepository.findOneBy({ ticketId });
 }
