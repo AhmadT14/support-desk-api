@@ -9,7 +9,8 @@ import {
   EVENTS_EXCHANGE,
   QUEUES,
   type QueueEventTypes,
-  type QueueKey
+  type QueueKey,
+  type WorkQueue
 } from "./topology.js";
 import type { Channel, ConsumeMessage } from "amqplib";
 import { setTimeout } from "node:timers/promises";
@@ -179,7 +180,7 @@ export function publishInBackground(
     });
 }
 
-const PREFETCH = 10;
+const DEFAULT_PREFETCH = 10;
 const inFlight = new Set<Promise<void>>();
 
 function parseEvent(
@@ -305,12 +306,14 @@ export function subscribe<Q extends QueueKey>(
   queue: Q,
   handler: (event: EventOf<QueueEventTypes<Q>>) => Promise<void>
 ): Promise<void> {
-  const { name, events } = QUEUES[queue];
+  const config: WorkQueue = QUEUES[queue];
   return consumeQueue(
     queue,
-    name,
+    config.name,
+    config.prefetch ?? DEFAULT_PREFETCH,
     (message) =>
-      parseEvent(message, events) as EventOf<QueueEventTypes<Q>> | undefined,
+      parseEvent(message, config.events) as
+        EventOf<QueueEventTypes<Q>> | undefined,
     handler
   );
 }
@@ -321,6 +324,7 @@ export function subscribeDeadLetters(
   return consumeQueue(
     "dead-letters",
     DEAD_LETTER_QUEUE,
+    DEFAULT_PREFETCH,
     toDeadMessage,
     handler
   );
@@ -329,6 +333,7 @@ export function subscribeDeadLetters(
 async function consumeQueue<T>(
   consumer: string,
   queue: string,
+  prefetch: number,
   decode: (message: ConsumeMessage) => T | undefined,
   handler: (decoded: T) => Promise<void>
 ): Promise<void> {
@@ -358,7 +363,7 @@ async function consumeQueue<T>(
       inFlight.add(work);
       void work.finally(() => inFlight.delete(work));
     },
-    { prefetch: PREFETCH }
+    { prefetch }
   );
   console.info(`${consumer}: consuming ${queue}`);
 }

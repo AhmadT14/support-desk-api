@@ -259,13 +259,25 @@ describe("subscribe", () => {
     ).rejects.toThrow("connectRabbitMq() must be called before subscribing");
   });
 
-  it("consumes the queue with a prefetch of 10", async () => {
+  it("consumes the triage queue with its own prefetch of 3", async () => {
     connectAndGoUp();
 
     await bus.subscribe("triage", () => Promise.resolve());
 
     expect(mocks.subscribeWrapper.consume).toHaveBeenCalledWith(
       "triage.q",
+      expect.any(Function),
+      { prefetch: 3 }
+    );
+  });
+
+  it("uses a prefetch of 10 for a queue that doesn't set one", async () => {
+    connectAndGoUp();
+
+    await bus.subscribe("assignment", () => Promise.resolve());
+
+    expect(mocks.subscribeWrapper.consume).toHaveBeenCalledWith(
+      "assignment.q",
       expect.any(Function),
       { prefetch: 10 }
     );

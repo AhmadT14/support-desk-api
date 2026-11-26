@@ -6,14 +6,15 @@ export const DLX_EXCHANGE = "support.dlx";
 export const LIVE_EXCHANGE = "support.live";
 export const DEAD_LETTER_QUEUE = "support.dead";
 
-interface WorkQueue {
+export interface WorkQueue {
   name: string;
   events: readonly TicketEventTypes[];
   singleActiveConsumer?: boolean;
+  prefetch?: number;
 }
 
 export const QUEUES = {
-  triage: { name: "triage.q", events: ["ticket.created"] },
+  triage: { name: "triage.q", events: ["ticket.created"], prefetch: 3 },
   assignment: {
     name: "assignment.q",
     events: ["ticket.triaged", "ticket.resolved"]
