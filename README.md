@@ -15,14 +15,15 @@ Phase 1 (setup and ticket intake) is built:
 
 Phase 2 (the event bus) is built:
 
-- the RabbitMQ topology: durable quorum queues, persistent messages, publisher confirms, manual acks, prefetch, and a dead-letter queue after 5 failed deliveries
+- the RabbitMQ topology: durable quorum queues, persistent messages, publisher confirms, manual acks, prefetch, and a dead-letter queue after 6 failed tries (the first + 5 retries)
 - the API publishes `ticket.created` and `ticket.resolved` after each commit
 - idempotent consumers (`processed_events`), so a redelivered event is handled once
 - a **stub** triage worker that only records each `ticket.created` (the real triage comes in Phase 3)
+- the republish step of the sweeper, which sends a `ticket.created` again if RabbitMQ never confirmed it
 - the dead-letter worker and the admin endpoints to list and replay dead letters
 - automatic reconnects, and graceful shutdown on `SIGTERM` / Ctrl+C
 
-Not built yet: real triage, the assignment, notifier, SLA watcher, sweeper and event-log workers, signup, the AI usage endpoint, and the live dashboard. Until the assignment worker exists, new tickets stay `new` with no agent. The seed adds a few assigned and resolved tickets so the agent endpoints can still be tried.
+Not built yet: real triage, the assignment, notifier, SLA watcher and event-log workers, the rest of the sweeper (assigning waiting tickets and clearing expired Discord tokens), signup, the AI usage endpoint, and the live dashboard. Until the assignment worker exists, new tickets stay `new` with no agent. The seed adds a few assigned and resolved tickets so the agent endpoints can still be tried.
 
 ## Requirements
 
@@ -119,15 +120,31 @@ Each worker is its own process. Run each one in its own terminal:
 
 ```bash
 npm run worker:triage
+npm run worker:sweeper
 npm run worker:dead-letters
 ```
 
-| Worker         | Queue          | What it does                                                                    |
-| -------------- | -------------- | ------------------------------------------------------------------------------- |
-| `triage`       | `triage.q`     | A stub for now: records each `ticket.created` in `processed_events` and logs it |
-| `dead-letters` | `support.dead` | Saves every message that failed 6 times (or was invalid) to `dead_letters`      |
+| Worker         | Queue          | What it does                                                                                                                                      |
+| -------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `triage`       | `triage.q`     | A stub for now: records each `ticket.created` in `processed_events` and logs it                                                                   |
+| `sweeper`      | none           | Every minute, republishes `ticket.created` for `new` tickets older than 5 minutes that RabbitMQ never confirmed (oldest first, up to 100 per run) |
+| `dead-letters` | `support.dead` | Saves every message that failed 6 times (or was invalid) to `dead_letters`                                                                        |
 
 The API and the workers can start in any order. Each one declares the whole RabbitMQ topology when it connects. If RabbitMQ goes down, they reconnect by themselves when it comes back. Ctrl+C (or `SIGTERM`) stops taking new messages, finishes the current ones, then closes.
+
+Keep the sweeper running. A ticket created while RabbitMQ is down is saved, but its `ticket.created` is only sent again by the sweeper. Without it, that ticket is never triaged.
+
+**If your broker was created before `support.dead` had `x-delivery-limit: -1`**, delete that queue once. RabbitMQ can't change the arguments of an existing queue, so the API and the workers would fail with `PRECONDITION_FAILED`. Stop the API and all workers, and check that `support.dead` shows 0 messages:
+
+```bash
+docker exec support-desk-rabbitmq rabbitmqctl list_queues name messages arguments
+```
+
+If it isn't empty, don't delete it: its messages would be lost. Run the dead-letter worker from the previous version until it is empty, then stop it. Then delete the queue. The API or any worker creates it again when it starts:
+
+```bash
+docker exec support-desk-rabbitmq rabbitmqctl delete_queue support.dead
+```
 
 To see dead-lettering, start the triage worker with `TRIAGE_FAIL=1`. Every message then fails, and after 6 tries (the first + 5 retries) it ends up in `dead_letters`:
 
@@ -343,7 +360,7 @@ curl "$BASE/admin/dead-letters?page=1&limit=10" \
 }
 ```
 
-`reason` is `delivery_limit` (it failed 6 times: the first try + 5 retries) or `rejected` (it was invalid).
+`reason` is `delivery_limit` (it failed 6 times: the first try + 5 retries) or `rejected` (it was invalid). `count` is how many times this event died in this queue: 1 the first time, then +1 each time it dies again after a replay.
 
 ### `POST /admin/dead-letters/:id/replay`
 
@@ -422,16 +439,17 @@ Before building the event bus properly, [scripts/lose-messages-demo.ts](scripts/
 node --env-file=.env scripts/lose-messages-demo.ts <command>
 ```
 
-| Command                        | What it does                                                        |
-| ------------------------------ | ------------------------------------------------------------------- |
-| `publish [count] [persistent]` | Publish `count` (default 5) `ticket.created` events, then exit      |
-| `consume-temp`                 | Consume from a temporary queue (`exclusive`, `autoDelete`)          |
-| `consume-durable`              | Consume from the durable queue, with manual `ack`                   |
-| `consume-noack`                | Consume from the durable queue with `noAck: true`, and always throw |
+| Command                        | What it does                                                          |
+| ------------------------------ | --------------------------------------------------------------------- |
+| `publish [count] [persistent]` | Publish `count` (default 5) `ticket.created` events, then exit        |
+| `consume-temp`                 | Consume from a temporary queue (`exclusive`, `autoDelete`)            |
+| `consume-durable`              | Consume from the durable queue, with manual `ack`                     |
+| `consume-noack`                | Consume from the durable queue with `noAck: true`, and always throw   |
+| `reset`                        | Delete the durable queue (with its binding and any leftover messages) |
 
 ### 1. Temporary queue
 
-Start `consume-temp`, stop it with Ctrl+C, run `publish 5`, then start `consume-temp` again.
+Start `consume-temp`, stop it with Ctrl+C, run `publish 5`, then start `consume-temp` again. `consume-temp` deletes `demo.triage.durable` when it starts, so a queue left over from case 2 or 3 can't catch the messages.
 
 **What happened:** the consumer received nothing. All 5 messages were lost.
 
@@ -439,15 +457,17 @@ Start `consume-temp`, stop it with Ctrl+C, run `publish 5`, then start `consume-
 
 ### 2. Durable queue, non-persistent messages
 
-Start `consume-durable` once so the queue exists, then stop it. Run `publish 5` (without `persistent`). The 5 messages show as ready on `demo.triage.durable` in the management UI. Restart RabbitMQ with `docker compose restart rabbitmq`, then start `consume-durable`.
+Run `reset` first. Start `consume-durable` once so the queue exists, then stop it. Run `publish 5` (without `persistent`). The 5 messages show as ready on `demo.triage.durable` in the management UI. Restart RabbitMQ with `docker compose restart rabbitmq`, then start `consume-durable`.
 
 **What happened:** the queue was still there after the restart, but it was empty. The consumer received nothing.
 
 **Why:** `durable` only makes the queue's definition survive a restart. The messages themselves are only written to disk if they're published with `persistent: true` (delivery mode 2). Non-persistent messages are kept in memory, so the restart wiped them. Running the same steps with `publish 5 persistent` keeps all 5 messages, and the consumer gets them after the restart. You need both: a durable queue and persistent messages.
 
+This only happens because `demo.triage.durable` is a classic queue (no `x-queue-type`). Quorum queues, which the real work queues are, keep every message on disk whatever the delivery mode.
+
 ### 3. `noAck: true` and a failing handler
 
-Run `publish 1 persistent`, then start `consume-noack`. The handler logs the message and throws.
+Run `reset` first. Start `consume-durable` once so the queue exists, then stop it. Run `publish 1 persistent`, then start `consume-noack`. The handler logs the message and throws.
 
 **What happened:** the message was gone. It wasn't redelivered, and the queue was empty afterwards, even though the handler never finished its work.
 
@@ -458,9 +478,9 @@ Run `publish 1 persistent`, then start `consume-noack`. The handler logs the mes
 Each failure above has a fix in Phase 2:
 
 - named **durable** queues declared in [src/bus/topology.ts](src/bus/topology.ts), so messages wait in the queue while a worker is down (case 1)
-- **persistent** messages, and **publisher confirms**, so a publish only counts once the broker has saved it (case 2)
+- **quorum queues**, which keep every message on disk, so a broker restart loses nothing (case 2). Messages are also published with `persistent: true` because the task asks for it, and with **publisher confirms**, so a publish only counts once the broker has saved it
 - **manual acks** sent only after the work is saved in PostgreSQL, so a crash means a redelivery, not a lost message (case 3)
-- **quorum queues** with `x-delivery-limit: 5` and a dead-letter exchange, so a message that keeps failing ends up in `support.dead` instead of looping forever
+- **quorum queues** with `x-delivery-limit: 5` and a dead-letter exchange, so a message that keeps failing ends up in `support.dead` instead of looping forever. `support.dead` itself has no limit (`-1`), so a dead letter is never dropped while PostgreSQL is down
 
 ## Scripts
 
@@ -473,6 +493,7 @@ Each failure above has a fix in Phase 2:
 | `npm run seed`                                           | Fill an empty database with test data (`-- --reset` empties it first) |
 | `npm run discord:register`                               | Register the `/ticket` command with Discord                           |
 | `npm run worker:triage`                                  | Build, then start the (stub) triage worker                            |
+| `npm run worker:sweeper`                                 | Build, then start the sweeper (republish step only)                   |
 | `npm run worker:dead-letters`                            | Build, then start the dead-letter worker                              |
 | `npm run test:unit`                                      | Run the unit tests                                                    |
 | `npm run test:integration`                               | Run the integration tests (needs PostgreSQL)                          |

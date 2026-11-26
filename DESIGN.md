@@ -151,7 +151,7 @@ DeadLetter {
   type: string
   queue: string                      // from the x-death header
   reason: DeadLetterReason
-  count: int                         // delivery attempts
+  count: int                         // how many times this event died in this queue: 1, then +1 each time it dies again after a replay
   payload: jsonb
   createdAt: timestamp
   replayedAt: timestamp or null      // set back to null if the same event dies in the same queue again
@@ -426,8 +426,10 @@ queue: eventlog.q      quorum, durable, x-delivery-limit: 5, x-dead-letter-excha
   consumer: Event-log worker (prefetch 1; the broker delivers to one instance at a time,
             any other instance waits as a standby)
 
-queue: support.dead    quorum, durable
+queue: support.dead    quorum, durable, x-delivery-limit: -1 (no limit)
   binding: support.dlx -> support.dead
+  no dead-letter exchange: this is the last stop. With the default limit of 20, a message
+  whose save keeps failing (PostgreSQL down for about 9 minutes) would be deleted.
   consumer: Dead-letter worker (saves to dead_letters)
 
 queue: live.<instanceId>   classic, exclusive, auto-delete, not durable
@@ -733,12 +735,14 @@ A ticket breaches at most once: `slaBreachedAt` is set either way, so it leaves 
 
 ### Sweeper steps
 
-Runs every minute and does three jobs. It never publishes `ticket.triaged` again, so the urgent alert can't fire twice.
+Runs every minute and does three jobs. Only step 1 is built so far; steps 2 and 3 are not. It never publishes `ticket.triaged` again, so the urgent alert can't fire twice.
 
 ```
 1. ticket.created that was never confirmed
      WHERE createdEventPublishedAt IS NULL AND status = 'new'
        AND createdAt < now() - 5 min                     (partial index)
+     ORDER BY createdAt                                  (oldest first)
+     LIMIT 100
      publish ticket.created (same ticket-based id as the API used)
      broker confirms -> UPDATE ticket SET createdEventPublishedAt = now()
    A ticket that is only waiting in triage.q (triage worker stopped) already has
@@ -983,9 +987,9 @@ dependency down (the message is fine, something it needs is not)
   only counts as this if a health probe confirms it (PostgreSQL: SELECT 1, RabbitMQ: the
   connection is down). If the probe passes, it is an unexpected error (below), so
   a bad message can't hide here and loop forever
-  nack with requeue = true    (on 4.3+ this does NOT count toward the delivery limit)
-  then pause the consumer: cancel it, probe every 5 s (Discord: wait 30 s),
-  resubscribe when healthy. Paused means nothing is redelivered, so no tight loop
+  wait 5 s, then nack with requeue = true    (on 4.3+ this does NOT count toward the delivery limit)
+  the consumer is not paused: the messages in flight (up to prefetch) keep cycling
+  (fail, probe, wait 5 s, nack, redeliver), slowly enough that it's not a tight loop
   result: a PostgreSQL outage of any length leaves the backlog in the queue, nothing dead-letters
 
 unexpected error (anything else the handler throws: a bug, a constraint violation, ...)
@@ -1154,8 +1158,9 @@ API          503 from /health. Other routes that need the DB return 503 DEPENDEN
              57P01, pool connect timeout). Any other DB error is a bug and stays 500
              Discord /ticket: still HTTP 200 (or Discord shows "interaction failed"), with an
              ephemeral "Couldn't create your ticket, please try again in a minute"
-Workers      dependency down: nack (not counted on 4.3+), pause the consumer until SELECT 1
-             works again. The backlog stays in the queue however long the outage lasts
+Workers      dependency down (SELECT 1 fails): wait 5 s, then nack (not counted on 4.3+). The
+             messages in flight keep cycling until SELECT 1 works again. The backlog stays
+             in the queue however long the outage lasts
 Stream       fails when connecting (before the headers): 503. Fails during replay or later:
              close the connection, so the browser reconnects with the last id it received
 ```
@@ -1170,7 +1175,7 @@ What I chose:
 - Don't wait for the confirm before answering. The response goes out right after the commit, so a slow or blocked broker can't push `/ticket` past Discord's 3 s deadline (which would show "The application did not respond" for a ticket that was created).
 - The API sets `createdEventPublishedAt` in the background once the broker confirms. The sweeper (a small process that runs every minute) republishes `ticket.created` only for tickets that are still `new` with `createdEventPublishedAt IS NULL` after 5 minutes.
 - A ticket whose event is already in `triage.q` but not handled yet (for example, the triage worker is stopped) has the timestamp set, so the sweeper doesn't add copies. Any copy that does go out has the same ticket-based id, so it is dropped.
-- So the gap is a delay of a few minutes, not a lost ticket.
+- So while the sweeper is running, the gap is a delay, not a lost ticket: a few minutes once RabbitMQ is back, or longer for a big backlog, since each run takes at most 100 tickets. If the sweeper is stopped, these tickets stay `new` until it starts again.
 
 ## 8. Folder structure
 
