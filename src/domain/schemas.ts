@@ -10,6 +10,7 @@ import {
   SOURCES,
   TICKET_STATUSES
 } from "./enums.js";
+import { AI_USAGE_DEFAULT_DAYS, DAY_MS } from "./constants.js";
 
 export const logInSchema = z.object({
   email: z.email().trim().toLowerCase(),
@@ -131,3 +132,27 @@ export const deadLetterListResponseSchema = z.object({
 export type DeadLetterListResponse = z.infer<
   typeof deadLetterListResponseSchema
 >;
+
+function toDateString(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+export const aiUsageQuerySchema = z
+  .object({
+    from: z.iso.date().optional(),
+    to: z.iso.date().optional()
+  })
+  .transform(({ from, to }) => {
+    const end = to ?? toDateString(new Date());
+    const start =
+      from ??
+      toDateString(
+        new Date(Date.parse(end) - (AI_USAGE_DEFAULT_DAYS - 1) * DAY_MS)
+      );
+    return { from: start, to: end };
+  })
+  .refine(({ from, to }) => from <= to, {
+    message: "from must be on or before to",
+    path: ["from"]
+  });
+export type AiUsageQuery = z.infer<typeof aiUsageQuerySchema>;
