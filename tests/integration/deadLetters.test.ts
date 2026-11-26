@@ -5,6 +5,7 @@ import { publishToQueue } from "../../src/bus/eventBus.js";
 import { createApp } from "../../src/createApp.js";
 import { AppDataSource } from "../../src/db/config.js";
 import { DeadLetter } from "../../src/db/entities/DeadLetter.js";
+import { saveDeadLetter } from "../../src/db/repositories/deadLetterRepository.js";
 import type { User } from "../../src/db/entities/User.js";
 import { DependencyUnavailable } from "../../src/errors/appErrors.js";
 import { bearer, createAdmin, createAgent, createCustomer } from "./helpers.js";
@@ -172,12 +173,32 @@ describe("POST /admin/dead-letters/:id/replay", () => {
   });
 
   it("publishes once when two replays arrive at the same time", async () => {
+    let releasePublish = (): void => undefined;
+    const publishGate = new Promise<void>((resolve) => {
+      releasePublish = resolve;
+    });
+    vi.mocked(publishToQueue).mockImplementation(() => publishGate);
     const deadLetter = await createDeadLetter();
 
-    const responses = await Promise.all([
+    const bothReplays = Promise.all([
       replay(admin, deadLetter.id),
       replay(admin, deadLetter.id)
     ]);
+
+    await vi.waitFor(
+      async () => {
+        const publishes = vi.mocked(publishToQueue).mock.calls.length;
+        const [row] = await AppDataSource.query<{ waiting: number }[]>(
+          `SELECT count(*)::int AS waiting FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock'`
+        );
+        const waiting = row?.waiting ?? 0;
+        expect(publishes === 2 || (publishes === 1 && waiting > 0)).toBe(true);
+      },
+      { timeout: 5000 }
+    );
+    releasePublish();
+    const responses = await bothReplays;
 
     expect(responses.map((response) => response.status).sort()).toEqual([
       200, 409
@@ -214,5 +235,48 @@ describe("POST /admin/dead-letters/:id/replay", () => {
     expect(response.body).toMatchObject({
       error: { code: "VALIDATION_ERROR" }
     });
+  });
+});
+
+describe("saveDeadLetter", () => {
+  const eventId = randomUUID();
+  const death = {
+    eventId,
+    type: "ticket.created",
+    queue: "triage.q",
+    reason: "delivery_limit" as const,
+    payload: { id: eventId }
+  };
+
+  async function saved(): Promise<DeadLetter> {
+    return AppDataSource.getRepository(DeadLetter).findOneByOrFail({
+      eventId
+    });
+  }
+
+  it("counts each death after a replay, but not a redelivery of the same death", async () => {
+    await saveDeadLetter(death);
+    expect((await saved()).count).toBe(1);
+
+    await saveDeadLetter(death);
+    expect((await saved()).count).toBe(1);
+
+    const first = await saved();
+    expect((await replay(admin, first.id)).status).toBe(200);
+    await saveDeadLetter(death);
+
+    const second = await saved();
+    expect(second.count).toBe(2);
+    expect(second.replayedAt).toBeNull();
+    expect(
+      await AppDataSource.getRepository(DeadLetter).countBy({ eventId })
+    ).toBe(1);
+
+    await saveDeadLetter(death);
+    expect((await saved()).count).toBe(2);
+
+    expect((await replay(admin, second.id)).status).toBe(200);
+    await saveDeadLetter(death);
+    expect((await saved()).count).toBe(3);
   });
 });
