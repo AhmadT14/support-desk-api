@@ -5,9 +5,10 @@ const EASTERN_DIGIT = /[٠-٩۰-۹]/g;
 const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
 const CARD = /(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g;
 const PHONE_CANDIDATE = /\+?\(?\d[\d\s().-]*\d/g;
+const DATE =
+  /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})$/;
 
-const MIN_PHONE_DIGITS = 9;
-const MAX_PHONE_DIGITS = 15;
+const MIN_PHONE_DIGITS = 7;
 
 function toWesternDigits(text: string): string {
   return text.replace(EASTERN_DIGIT, (digit) => {
@@ -21,10 +22,10 @@ function countDigits(text: string): number {
 }
 
 function maskPhone(candidate: string): string {
-  const digits = countDigits(candidate);
-  return digits >= MIN_PHONE_DIGITS && digits <= MAX_PHONE_DIGITS
-    ? "[PHONE]"
-    : candidate;
+  if (DATE.test(candidate) || countDigits(candidate) < MIN_PHONE_DIGITS) {
+    return candidate;
+  }
+  return "[PHONE]";
 }
 
 export function maskPersonalData(text: string): string {
