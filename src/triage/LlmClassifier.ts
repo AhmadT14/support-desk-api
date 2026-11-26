@@ -63,18 +63,18 @@ export class LlmClassifier implements TicketClassifier {
     }
   }
   async classifyWithLlm(ticket: TicketInput): Promise<Triage> {
-    const message = buildUserMessage({
+    const masked = {
       ticketId: ticket.ticketId,
       subject: maskPersonalData(ticket.subject),
       body: maskPersonalData(ticket.body)
-    });
+    };
 
-    const first = await this.ask(ticket.ticketId, message);
+    const first = await this.ask(ticket.ticketId, buildUserMessage(masked));
     if (first.ok) {
       return { ...first.answer, method: "llm" };
     }
 
-    const retryMessage = `${message}
+    const retryMessage = `${buildUserMessage(masked)}
 
 Your previous output was invalid:
 ${first.error}
