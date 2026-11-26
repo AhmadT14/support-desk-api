@@ -19,12 +19,11 @@ onShutdown("triage", async () => {
   await closeRabbitMq();
   await AppDataSource.destroy();
 });
-const LLM_MODEL = "gemini-3.5-flash";
 const rules = new RuleClassifier();
 const classifier = env.LLM_API_KEY
   ? new LlmClassifier(
       new GoogleGenAI({ apiKey: env.LLM_API_KEY }),
-      LLM_MODEL,
+      env.LLM_MODEL,
       rules,
       saveAiCall
     )
@@ -32,7 +31,7 @@ const classifier = env.LLM_API_KEY
 
 console.info(
   env.LLM_API_KEY
-    ? `triage: using ${LLM_MODEL} with rules as the fallback`
+    ? `triage: using ${env.LLM_MODEL} with rules as the fallback`
     : "triage: no LLM_API_KEY, using rules only"
 );
 

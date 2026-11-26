@@ -39,7 +39,8 @@ const envSchema = databaseEnvSchema.extend({
   LLM_API_KEY: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.string().min(1).optional()
-  )
+  ),
+  LLM_MODEL: z.string().min(1).default("gemini-3.5-flash-lite")
 });
 
 export const env = parseEnv(envSchema);

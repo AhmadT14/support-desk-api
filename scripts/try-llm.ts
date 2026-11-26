@@ -3,6 +3,7 @@ import { AppDataSource } from "../src/db/config.js";
 import { saveAiCall } from "../src/db/repositories/aiCallRepository.js";
 import { LlmClassifier } from "../src/triage/LlmClassifier.js";
 import { RuleClassifier } from "../src/triage/RuleClassifier.js";
+import { env } from "../src/config/envValidationSchema.js";
 
 const ticketId = process.argv[2];
 if (!ticketId) {
@@ -15,7 +16,7 @@ await AppDataSource.initialize();
 const client = new GoogleGenAI({ apiKey: process.env.LLM_API_KEY });
 const classifier = new LlmClassifier(
   client,
-  "gemini-3.5-flash",
+  env.LLM_MODEL,
   new RuleClassifier(),
   saveAiCall
 );
