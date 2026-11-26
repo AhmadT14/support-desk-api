@@ -1,8 +1,34 @@
 import type { Channel } from "amqplib";
+import { TICKET_EVENT_TYPES, type TicketEventTypes } from "../domain/enums.js";
 
 export const EVENTS_EXCHANGE = "support.events";
 export const DLX_EXCHANGE = "support.dlx";
 export const LIVE_EXCHANGE = "support.live";
+export const DEAD_LETTER_QUEUE = "support.dead";
+
+interface WorkQueue {
+  name: string;
+  events: readonly TicketEventTypes[];
+  singleActiveConsumer?: boolean;
+}
+
+export const QUEUES = {
+  triage: { name: "triage.q", events: ["ticket.created"] },
+  assignment: {
+    name: "assignment.q",
+    events: ["ticket.triaged", "ticket.resolved"]
+  },
+  notifier: { name: "notifier.q", events: TICKET_EVENT_TYPES },
+  eventlog: {
+    name: "eventlog.q",
+    events: TICKET_EVENT_TYPES,
+    singleActiveConsumer: true
+  }
+} as const satisfies Record<string, WorkQueue>;
+
+export type QueueKey = keyof typeof QUEUES;
+export type QueueEventTypes<Q extends QueueKey> =
+  (typeof QUEUES)[Q]["events"][number];
 
 const workQueueArgs = {
   "x-queue-type": "quorum",
@@ -10,39 +36,30 @@ const workQueueArgs = {
   "x-dead-letter-exchange": DLX_EXCHANGE
 };
 
+function routingKeys(queue: WorkQueue): readonly string[] {
+  return queue.events === TICKET_EVENT_TYPES ? ["#"] : queue.events;
+}
+
 export async function assertTopology(channel: Channel): Promise<void> {
   await channel.assertExchange(EVENTS_EXCHANGE, "topic", { durable: true });
   await channel.assertExchange(DLX_EXCHANGE, "fanout", { durable: true });
   await channel.assertExchange(LIVE_EXCHANGE, "fanout", { durable: true });
 
-  await channel.assertQueue("triage.q", {
-    durable: true,
-    arguments: workQueueArgs
-  });
-  await channel.bindQueue("triage.q", EVENTS_EXCHANGE, "ticket.created");
+  for (const queue of Object.values(QUEUES) as WorkQueue[]) {
+    await channel.assertQueue(queue.name, {
+      durable: true,
+      arguments: queue.singleActiveConsumer
+        ? { ...workQueueArgs, "x-single-active-consumer": true }
+        : workQueueArgs
+    });
+    for (const key of routingKeys(queue)) {
+      await channel.bindQueue(queue.name, EVENTS_EXCHANGE, key);
+    }
+  }
 
-  await channel.assertQueue("assignment.q", {
+  await channel.assertQueue(DEAD_LETTER_QUEUE, {
     durable: true,
-    arguments: workQueueArgs
+    arguments: { "x-delivery-limit": -1, "x-queue-type": "quorum" }
   });
-  await channel.bindQueue("assignment.q", EVENTS_EXCHANGE, "ticket.triaged");
-  await channel.bindQueue("assignment.q", EVENTS_EXCHANGE, "ticket.resolved");
-
-  await channel.assertQueue("notifier.q", {
-    durable: true,
-    arguments: workQueueArgs
-  });
-  await channel.bindQueue("notifier.q", EVENTS_EXCHANGE, "#");
-
-  await channel.assertQueue("eventlog.q", {
-    durable: true,
-    arguments: { ...workQueueArgs, "x-single-active-consumer": true }
-  });
-  await channel.bindQueue("eventlog.q", EVENTS_EXCHANGE, "#");
-
-  await channel.assertQueue("support.dead", {
-    durable: true,
-    arguments: { "x-queue-type": "quorum" }
-  });
-  await channel.bindQueue("support.dead", DLX_EXCHANGE, "");
+  await channel.bindQueue(DEAD_LETTER_QUEUE, DLX_EXCHANGE, "");
 }

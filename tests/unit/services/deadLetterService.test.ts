@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { publishToQueue, type RawMessage } from "../../../src/bus/eventBus.js";
+import { publishToQueue, type DeadMessage } from "../../../src/bus/eventBus.js";
 import type { DeadLetter } from "../../../src/db/entities/DeadLetter.js";
 import {
   findDeadLetterForUpdate,
@@ -50,13 +50,12 @@ const event = {
   data: { customerId: 8, source: "api" }
 };
 
-function message(overrides: Partial<RawMessage> = {}): RawMessage {
+function message(overrides: Partial<DeadMessage> = {}): DeadMessage {
   return {
     content: JSON.stringify(event),
     messageId: EVENT_ID,
-    headers: {
-      "x-death": [{ queue: "triage.q", reason: "delivery_limit", count: 1 }]
-    },
+    queue: "triage.q",
+    reason: "delivery_limit",
     ...overrides
   };
 }
@@ -67,7 +66,7 @@ beforeEach(() => {
 });
 
 describe("recordDeadLetter", () => {
-  it("saves the event with the queue, reason and count from x-death", async () => {
+  it("saves the event with the queue and reason it died with", async () => {
     await recordDeadLetter(message());
 
     expect(saveDeadLetter).toHaveBeenCalledWith({
@@ -75,49 +74,8 @@ describe("recordDeadLetter", () => {
       type: "ticket.created",
       queue: "triage.q",
       reason: "delivery_limit",
-      count: 1,
       payload: event
     });
-  });
-
-  it("uses the latest x-death entry", async () => {
-    await recordDeadLetter(
-      message({
-        headers: {
-          "x-death": [
-            { queue: "assignment.q", reason: "rejected", count: 2 },
-            { queue: "triage.q", reason: "delivery_limit", count: 1 }
-          ]
-        }
-      })
-    );
-
-    expect(saveDeadLetter).toHaveBeenCalledWith(
-      expect.objectContaining({
-        queue: "assignment.q",
-        reason: "rejected",
-        count: 2
-      })
-    );
-  });
-
-  it("falls back to the x-last-death headers when x-death is missing", async () => {
-    await recordDeadLetter(
-      message({
-        headers: {
-          "x-last-death-queue": "notifier.q",
-          "x-last-death-reason": "rejected"
-        }
-      })
-    );
-
-    expect(saveDeadLetter).toHaveBeenCalledWith(
-      expect.objectContaining({
-        queue: "notifier.q",
-        reason: "rejected",
-        count: 1
-      })
-    );
   });
 
   it("saves a body that isn't JSON, using the messageId", async () => {

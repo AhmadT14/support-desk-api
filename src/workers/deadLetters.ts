@@ -1,7 +1,7 @@
 import {
   closeRabbitMq,
   connectRabbitMq,
-  subscribeRaw
+  subscribeDeadLetters
 } from "../bus/eventBus.js";
 import { AppDataSource } from "../db/config.js";
 import { recordDeadLetter } from "../services/deadLetterService.js";
@@ -15,4 +15,4 @@ onShutdown("dead-letters", async () => {
   await AppDataSource.destroy();
 });
 
-await subscribeRaw("dead-letters", "support.dead", recordDeadLetter);
+await subscribeDeadLetters(recordDeadLetter);

@@ -3,13 +3,21 @@ import amqp, {
   type ChannelWrapper
 } from "amqp-connection-manager";
 import { env } from "../config/envValidationSchema.js";
-import { assertTopology, EVENTS_EXCHANGE } from "./topology.js";
+import {
+  assertTopology,
+  DEAD_LETTER_QUEUE,
+  EVENTS_EXCHANGE,
+  QUEUES,
+  type QueueEventTypes,
+  type QueueKey
+} from "./topology.js";
 import type { Channel, ConsumeMessage } from "amqplib";
 import { setTimeout } from "node:timers/promises";
-import type { z } from "zod";
-import { eventSchemas, type TicketEvent } from "./events.js";
+import { z } from "zod";
+import { eventSchemas, type EventOf, type TicketEvent } from "./events.js";
 import { DependencyUnavailable } from "../errors/appErrors.js";
-import { TICKET_EVENT_TYPES, type TicketEventTypes } from "../domain/enums.js";
+import type { DeadLetterReason, TicketEventTypes } from "../domain/enums.js";
+import { isPostgresUp } from "../db/probe.js";
 
 const url = `amqp://${encodeURIComponent(env.RABBITMQ_USERNAME)}:${encodeURIComponent(
   env.RABBITMQ_PASSWORD
@@ -21,9 +29,30 @@ let subscribeChannel: ChannelWrapper | undefined;
 let currentSubscribeChannel: Channel | undefined;
 let connected = false;
 let blocked = false;
+const POSTGRES_DOWN_DELAY_MS = 5000;
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+const PRECONDITION_FAILED = 406;
+
+function onChannelError(defaultName: string) {
+  return (error: unknown, { name }: { name?: string }): void => {
+    const channelName = name ?? defaultName;
+    if ((error as { code?: unknown } | null)?.code === PRECONDITION_FAILED) {
+      console.error(
+        `RabbitMQ channel ${channelName}: the topology on the broker doesn't match the code ` +
+          `(a queue or exchange exists with different arguments). Fix or delete it, then restart:`,
+        errorMessage(error)
+      );
+      process.exit(1);
+    }
+    console.error(
+      `RabbitMQ channel ${channelName} error:`,
+      errorMessage(error)
+    );
+  };
 }
 
 export function isKnownDown(): boolean {
@@ -71,6 +100,8 @@ export function connectRabbitMq(): void {
     confirm: true,
     setup: assertTopology
   });
+
+  publishChannel.on("error", onChannelError("publish"));
 }
 
 export async function closeRabbitMq(): Promise<void> {
@@ -151,7 +182,10 @@ export function publishInBackground(
 const PREFETCH = 10;
 const inFlight = new Set<Promise<void>>();
 
-function parseEvent(message: ConsumeMessage): TicketEvent | undefined {
+function parseEvent(
+  message: ConsumeMessage,
+  allowed: readonly TicketEventTypes[]
+): TicketEvent | undefined {
   let body: unknown;
   try {
     body = JSON.parse(message.content.toString());
@@ -160,7 +194,7 @@ function parseEvent(message: ConsumeMessage): TicketEvent | undefined {
   }
 
   const type = (body as { type?: unknown } | null)?.type;
-  if (!TICKET_EVENT_TYPES.includes(type as TicketEventTypes)) {
+  if (!allowed.includes(type as TicketEventTypes)) {
     return undefined;
   }
 
@@ -189,17 +223,36 @@ function settle(consumer: string, settleMessage: () => void): void {
   }
 }
 
-export interface RawMessage {
+export interface DeadMessage {
   content: string;
   messageId: string | undefined;
-  headers: Record<string, unknown>;
+  queue: string;
+  reason: DeadLetterReason;
 }
 
-function toRawMessage(message: ConsumeMessage): RawMessage {
+const xDeathSchema = z.array(
+  z.object({
+    queue: z.string(),
+    reason: z.string()
+  })
+);
+
+function toDeadMessage(message: ConsumeMessage): DeadMessage {
+  const headers: Record<string, unknown> = message.properties.headers ?? {};
+  const deaths = xDeathSchema.safeParse(headers["x-death"]);
+  const latest = deaths.success ? deaths.data[0] : undefined;
+  const lastDeathQueue = headers["x-last-death-queue"];
+
   return {
     content: message.content.toString(),
     messageId: message.properties.messageId as string | undefined,
-    headers: message.properties.headers ?? {}
+    queue:
+      latest?.queue ??
+      (typeof lastDeathQueue === "string" ? lastDeathQueue : "unknown"),
+    reason:
+      (latest?.reason ?? headers["x-last-death-reason"]) === "delivery_limit"
+        ? "delivery_limit"
+        : "rejected"
   };
 }
 
@@ -225,6 +278,18 @@ async function handleMessage<T>(
       channel.ack(message);
     });
   } catch (error) {
+    if (!(await isPostgresUp())) {
+      console.error(
+        `${consumer}: PostgreSQL is down, requeueing message ${String(message.properties.messageId)}:`,
+        errorMessage(error)
+      );
+      await setTimeout(POSTGRES_DOWN_DELAY_MS);
+      settle(consumer, () => {
+        channel.nack(message, false, true);
+      });
+      return;
+    }
+
     console.error(
       `${consumer}: failed message ${String(message.properties.messageId)}:`,
       errorMessage(error)
@@ -236,20 +301,29 @@ async function handleMessage<T>(
   }
 }
 
-export function subscribe(
-  consumer: string,
-  queue: string,
-  handler: (event: TicketEvent) => Promise<void>
+export function subscribe<Q extends QueueKey>(
+  queue: Q,
+  handler: (event: EventOf<QueueEventTypes<Q>>) => Promise<void>
 ): Promise<void> {
-  return consumeQueue(consumer, queue, parseEvent, handler);
+  const { name, events } = QUEUES[queue];
+  return consumeQueue(
+    queue,
+    name,
+    (message) =>
+      parseEvent(message, events) as EventOf<QueueEventTypes<Q>> | undefined,
+    handler
+  );
 }
 
-export function subscribeRaw(
-  consumer: string,
-  queue: string,
-  handler: (message: RawMessage) => Promise<void>
+export function subscribeDeadLetters(
+  handler: (message: DeadMessage) => Promise<void>
 ): Promise<void> {
-  return consumeQueue(consumer, queue, toRawMessage, handler);
+  return consumeQueue(
+    "dead-letters",
+    DEAD_LETTER_QUEUE,
+    toDeadMessage,
+    handler
+  );
 }
 
 async function consumeQueue<T>(
@@ -262,12 +336,16 @@ async function consumeQueue<T>(
     throw new Error("connectRabbitMq() must be called before subscribing");
   }
 
-  subscribeChannel ??= connection.createChannel({
-    setup: async (channel: Channel) => {
-      currentSubscribeChannel = channel;
-      await assertTopology(channel);
-    }
-  });
+  if (!subscribeChannel) {
+    subscribeChannel = connection.createChannel({
+      setup: async (channel: Channel) => {
+        currentSubscribeChannel = channel;
+        await assertTopology(channel);
+      }
+    });
+
+    subscribeChannel.on("error", onChannelError("subscribe"));
+  }
 
   await subscribeChannel.consume(
     queue,

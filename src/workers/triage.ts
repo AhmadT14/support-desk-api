@@ -15,7 +15,7 @@ onShutdown("triage", async () => {
   await AppDataSource.destroy();
 });
 
-await subscribe("triage", "triage.q", async (event) => {
+await subscribe("triage", async (event) => {
   if (failOnPurpose) {
     throw new Error("TRIAGE_FAIL=1, failing on purpose");
   }

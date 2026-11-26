@@ -1,17 +1,23 @@
 import type { ConsumeMessage } from "amqplib";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import type * as EventBusModule from "../../../src/bus/eventBus.js";
-import { ticketCreated, type TicketEvent } from "../../../src/bus/events.js";
+import type * as TopologyModule from "../../../src/bus/topology.js";
+import {
+  ticketCreated,
+  ticketResolved,
+  type TicketEvent
+} from "../../../src/bus/events.js";
 
 const mocks = vi.hoisted(() => {
   const listeners = new Map<string, (payload: unknown) => void>();
   const consumers: ((message: unknown) => void)[] = [];
-  const rawChannel = { ack: vi.fn(), reject: vi.fn() };
-  const publishWrapper = { publish: vi.fn(), close: vi.fn() };
+  const rawChannel = { ack: vi.fn(), reject: vi.fn(), nack: vi.fn() };
+  const publishWrapper = { publish: vi.fn(), close: vi.fn(), on: vi.fn() };
   const subscribeWrapper = {
     consume: vi.fn(),
     cancelAll: vi.fn(),
-    close: vi.fn()
+    close: vi.fn(),
+    on: vi.fn()
   };
   const connection = {
     on: vi.fn((event: string, listener: (payload: unknown) => void) => {
@@ -40,17 +46,21 @@ const mocks = vi.hoisted(() => {
     subscribeWrapper,
     connection,
     connect: vi.fn(() => connection),
-    sleep: vi.fn()
+    sleep: vi.fn(),
+    isPostgresUp: vi.fn()
   };
 });
 
 vi.mock("amqp-connection-manager", () => ({
   default: { connect: mocks.connect }
 }));
+vi.mock("../../../src/db/probe.js", () => ({
+  isPostgresUp: mocks.isPostgresUp
+}));
 vi.mock("node:timers/promises", () => ({ setTimeout: mocks.sleep }));
-vi.mock("../../../src/bus/topology.js", () => ({
-  assertTopology: vi.fn(() => Promise.resolve()),
-  EVENTS_EXCHANGE: "support.events"
+vi.mock("../../../src/bus/topology.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof TopologyModule>()),
+  assertTopology: vi.fn(() => Promise.resolve())
 }));
 vi.mock("../../../src/config/envValidationSchema.js", () => ({
   env: {
@@ -84,6 +94,7 @@ beforeEach(async () => {
   mocks.subscribeWrapper.close.mockResolvedValue(undefined);
   mocks.connection.close.mockResolvedValue(undefined);
   mocks.sleep.mockResolvedValue(undefined);
+  mocks.isPostgresUp.mockResolvedValue(true);
 
   vi.spyOn(console, "info").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -244,14 +255,14 @@ describe("publishInBackground", () => {
 describe("subscribe", () => {
   it("refuses to subscribe before connectRabbitMq is called", async () => {
     await expect(
-      bus.subscribe("triage", "triage.q", () => Promise.resolve())
+      bus.subscribe("triage", () => Promise.resolve())
     ).rejects.toThrow("connectRabbitMq() must be called before subscribing");
   });
 
   it("consumes the queue with a prefetch of 10", async () => {
     connectAndGoUp();
 
-    await bus.subscribe("triage", "triage.q", () => Promise.resolve());
+    await bus.subscribe("triage", () => Promise.resolve());
 
     expect(mocks.subscribeWrapper.consume).toHaveBeenCalledWith(
       "triage.q",
@@ -260,12 +271,27 @@ describe("subscribe", () => {
     );
   });
 
+  it("types the handler with the events bound to the queue", async () => {
+    connectAndGoUp();
+
+    await bus.subscribe("triage", (created) => {
+      expectTypeOf(created.type).toEqualTypeOf<"ticket.created">();
+      return Promise.resolve();
+    });
+    await bus.subscribe("assignment", (event) => {
+      expectTypeOf(event.type).toEqualTypeOf<
+        "ticket.triaged" | "ticket.resolved"
+      >();
+      return Promise.resolve();
+    });
+  });
+
   it("gives the handler the parsed event and acks it", async () => {
     connectAndGoUp();
     const handler = vi.fn<(event: TicketEvent) => Promise<void>>(() =>
       Promise.resolve()
     );
-    await bus.subscribe("triage", "triage.q", handler);
+    await bus.subscribe("triage", handler);
     const delivered = message(JSON.stringify(event));
 
     await deliverAndWait(delivered);
@@ -279,6 +305,10 @@ describe("subscribe", () => {
     ["is not JSON", "not json"],
     ["has an unknown type", JSON.stringify({ ...event, type: "ticket.lost" })],
     [
+      "has a type that isn't bound to the queue",
+      JSON.stringify(ticketResolved(TICKET_ID, { assigneeId: 7 }))
+    ],
+    [
       "has invalid data",
       JSON.stringify({ ...event, data: { customerId: "42" } })
     ]
@@ -287,7 +317,7 @@ describe("subscribe", () => {
     async (_case, content) => {
       connectAndGoUp();
       const handler = vi.fn(() => Promise.resolve());
-      await bus.subscribe("triage", "triage.q", handler);
+      await bus.subscribe("triage", handler);
       const delivered = message(content);
 
       await deliverAndWait(delivered);
@@ -299,7 +329,7 @@ describe("subscribe", () => {
 
   it("waits, then requeues a message whose handler throws", async () => {
     connectAndGoUp();
-    await bus.subscribe("triage", "triage.q", () =>
+    await bus.subscribe("triage", () =>
       Promise.reject(new Error("database down"))
     );
     const delivered = message(JSON.stringify(event), {
@@ -320,7 +350,7 @@ describe("subscribe", () => {
     "with x-delivery-count %s waits %i ms before requeueing",
     async (deliveryCount, delay) => {
       connectAndGoUp();
-      await bus.subscribe("triage", "triage.q", () =>
+      await bus.subscribe("triage", () =>
         Promise.reject(new Error("database down"))
       );
       const headers =
@@ -334,12 +364,29 @@ describe("subscribe", () => {
     }
   );
 
+  it("waits 5 s, then nacks without counting a try when PostgreSQL is down", async () => {
+    mocks.isPostgresUp.mockResolvedValue(false);
+    connectAndGoUp();
+    await bus.subscribe("triage", () =>
+      Promise.reject(new Error("connection refused"))
+    );
+    const delivered = message(JSON.stringify(event), {
+      "x-delivery-count": 4
+    });
+
+    await deliverAndWait(delivered);
+
+    expect(mocks.sleep).toHaveBeenCalledWith(5000);
+    expect(mocks.rawChannel.nack).toHaveBeenCalledWith(delivered, false, true);
+    expect(mocks.rawChannel.reject).not.toHaveBeenCalled();
+  });
+
   it("logs instead of crashing when the channel is gone before the ack", async () => {
     connectAndGoUp();
     mocks.rawChannel.ack.mockImplementation(() => {
       throw new Error("Channel closed");
     });
-    await bus.subscribe("triage", "triage.q", () => Promise.resolve());
+    await bus.subscribe("triage", () => Promise.resolve());
 
     await deliverAndWait(message(JSON.stringify(event)));
 
@@ -350,23 +397,67 @@ describe("subscribe", () => {
   });
 });
 
-describe("subscribeRaw", () => {
-  it("gives the handler the raw content, messageId and headers", async () => {
+describe("subscribeDeadLetters", () => {
+  async function deadMessageFor(
+    headers: Record<string, unknown>
+  ): Promise<EventBusModule.DeadMessage | undefined> {
     connectAndGoUp();
     const handler = vi.fn<
-      (message: EventBusModule.RawMessage) => Promise<void>
+      (message: EventBusModule.DeadMessage) => Promise<void>
     >(() => Promise.resolve());
-    await bus.subscribeRaw("dead-letters", "support.dead", handler);
-    const headers = { "x-last-death-queue": "triage.q" };
+    await bus.subscribeDeadLetters(handler);
 
     await deliverAndWait(message("not json", headers));
 
-    expect(handler).toHaveBeenCalledWith({
+    expect(mocks.subscribeWrapper.consume).toHaveBeenCalledWith(
+      "support.dead",
+      expect.any(Function),
+      { prefetch: 10 }
+    );
+    expect(mocks.rawChannel.ack).toHaveBeenCalledTimes(1);
+    return handler.mock.calls[0]?.[0];
+  }
+
+  it("gives the handler the content, messageId, and the queue and reason from x-death", async () => {
+    const dead = await deadMessageFor({
+      "x-death": [{ queue: "triage.q", reason: "delivery_limit", count: 1 }]
+    });
+
+    expect(dead).toEqual({
       content: "not json",
       messageId: event.id,
-      headers
+      queue: "triage.q",
+      reason: "delivery_limit"
     });
-    expect(mocks.rawChannel.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the latest x-death entry", async () => {
+    const dead = await deadMessageFor({
+      "x-death": [
+        { queue: "assignment.q", reason: "rejected", count: 2 },
+        { queue: "triage.q", reason: "delivery_limit", count: 1 }
+      ]
+    });
+
+    expect(dead).toMatchObject({ queue: "assignment.q", reason: "rejected" });
+  });
+
+  it("falls back to the x-last-death headers when x-death is missing", async () => {
+    const dead = await deadMessageFor({
+      "x-last-death-queue": "notifier.q",
+      "x-last-death-reason": "delivery_limit"
+    });
+
+    expect(dead).toMatchObject({
+      queue: "notifier.q",
+      reason: "delivery_limit"
+    });
+  });
+
+  it("uses an unknown queue and rejected when there are no death headers", async () => {
+    const dead = await deadMessageFor({});
+
+    expect(dead).toMatchObject({ queue: "unknown", reason: "rejected" });
   });
 });
 
@@ -376,7 +467,6 @@ describe("closeRabbitMq", () => {
     let finishHandler = (): void => undefined;
     await bus.subscribe(
       "triage",
-      "triage.q",
       () =>
         new Promise<void>((resolve) => {
           finishHandler = resolve;
