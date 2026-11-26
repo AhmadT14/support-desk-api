@@ -1,3 +1,4 @@
+import { setTimeout } from "node:timers/promises";
 import { closeRabbitMq, connectRabbitMq, subscribe } from "../bus/eventBus.js";
 import { AppDataSource } from "../db/config.js";
 import { onShutdown } from "../shutdown.js";
@@ -9,6 +10,7 @@ import { triageTicket } from "../services/triageService.js";
 import { env } from "../config/envValidationSchema.js";
 
 const failOnPurpose = process.env.TRIAGE_FAIL === "1";
+const delayMs = Number(process.env.TRIAGE_DELAY_MS ?? 0);
 
 await AppDataSource.initialize();
 connectRabbitMq();
@@ -36,5 +38,6 @@ console.info(
 
 await subscribe("triage", async (event) => {
   if (failOnPurpose) throw new Error("TRIAGE_FAIL=1, failing on purpose");
+  await setTimeout(delayMs);
   await triageTicket(classifier, event);
 });
