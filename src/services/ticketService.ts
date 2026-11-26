@@ -1,6 +1,7 @@
 import type { AuthUser } from "../auth/jwt.js";
 import { findOrCreateDiscordCustomer } from "../db/repositories/userRepository.js";
 import {
+  findNewUnPublishedTickets,
   findTicketById,
   findTicketBySourceRef,
   findTicketForUpdate,
@@ -33,18 +34,39 @@ import {
   InvalidStatusChangeError,
   TicketNotFoundError
 } from "../errors/appErrors.js";
-import { publishInBackground } from "../bus/eventBus.js";
+import {
+  errorMessage,
+  publish,
+  publishInBackground,
+  isKnownDown
+} from "../bus/eventBus.js";
 import { ticketCreated, ticketResolved } from "../bus/events.js";
 import type { Ticket } from "../db/entities/Ticket.js";
 
+function ticketCreatedEvent(ticket: Ticket) {
+  return ticketCreated(ticket.id, {
+    customerId: ticket.customerId,
+    source: ticket.source
+  });
+}
+
 function publishTicketCreated(ticket: Ticket): void {
-  publishInBackground(
-    ticketCreated(ticket.id, {
-      customerId: ticket.customerId,
-      source: ticket.source
-    }),
-    () => markCreatedEventPublished(ticket.id)
+  publishInBackground(ticketCreatedEvent(ticket), () =>
+    markCreatedEventPublished(ticket.id)
   );
+}
+
+export async function republishUnconfirmedTickets(): Promise<void> {
+  const tickets = await findNewUnPublishedTickets();
+  for (const ticket of tickets) {
+    if (isKnownDown()) break;
+    try {
+      await publish(ticketCreatedEvent(ticket));
+      await markCreatedEventPublished(ticket.id);
+    } catch (error: unknown) {
+      console.error(`publish failed for ${ticket.id}:`, errorMessage(error));
+    }
+  }
 }
 
 export async function createTicket(

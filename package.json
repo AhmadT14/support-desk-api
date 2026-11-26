@@ -19,6 +19,7 @@
     "discord:register": "npm run build && node dist/discord/registerCommands.js",
     "worker:triage": "npm run build && node dist/workers/triage.js",
     "worker:dead-letters": "npm run build && node dist/workers/deadLetters.js",
+    "worker:sweeper": "npm run build && node dist/workers/sweeper.js",
     "test:integration": "vitest run --project integration"
   },
   "keywords": [],

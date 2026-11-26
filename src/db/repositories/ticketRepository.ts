@@ -1,4 +1,9 @@
-import { IsNull, type EntityManager, type FindOptionsWhere } from "typeorm";
+import {
+  IsNull,
+  LessThan,
+  type EntityManager,
+  type FindOptionsWhere
+} from "typeorm";
 import type { Priority, Source, TicketStatus } from "../../domain/enums.js";
 import { AppDataSource } from "../config.js";
 import { Ticket } from "../entities/Ticket.js";
@@ -8,6 +13,8 @@ import { TriageResult } from "../entities/TriageResult.js";
 const ticketRepository = AppDataSource.getRepository(Ticket);
 const ticketMessageRepository = AppDataSource.getRepository(TicketMessage);
 const triageResultRepository = AppDataSource.getRepository(TriageResult);
+const REPUBLISH_AFTER_MS = 5 * 60 * 1000;
+const UNPUBLISHED_TICKETS_LIMIT = 100;
 
 export function insertTicket(
   manager: EntityManager,
@@ -155,4 +162,16 @@ export function saveTicketStatus(
 ): Promise<Ticket> {
   ticket.status = status;
   return manager.save(ticket);
+}
+
+export function findNewUnPublishedTickets(): Promise<Ticket[]> {
+  return ticketRepository.find({
+    where: {
+      status: "new",
+      createdEventPublishedAt: IsNull(),
+      createdAt: LessThan(new Date(Date.now() - REPUBLISH_AFTER_MS))
+    },
+    order: { createdAt: "ASC" },
+    take: UNPUBLISHED_TICKETS_LIMIT
+  });
 }
