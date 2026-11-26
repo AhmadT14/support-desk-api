@@ -37,7 +37,15 @@ async function publish(count: number, persistent: boolean): Promise<void> {
   await connection.close();
 }
 
+async function reset(): Promise<void> {
+  await channel.deleteQueue(DURABLE_QUEUE);
+  console.log(`deleted ${DURABLE_QUEUE}`);
+  await channel.close();
+  await connection.close();
+}
+
 async function consumeTemporary(): Promise<void> {
+  await channel.deleteQueue(DURABLE_QUEUE);
   const { queue } = await channel.assertQueue("", {
     exclusive: true,
     autoDelete: true
@@ -90,9 +98,11 @@ if (command === "publish") {
   await consumeDurable();
 } else if (command === "consume-noack") {
   await consumeNoAck();
+} else if (command === "reset") {
+  await reset();
 } else {
   console.error(
-    "usage: publish [count] [persistent] | consume-temp | consume-durable"
+    "usage: publish [count] [persistent] | consume-temp | consume-durable | consume-noack | reset"
   );
   process.exit(1);
 }
