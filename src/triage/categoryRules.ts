@@ -1,0 +1,95 @@
+import type { Category } from "../domain/enums.js";
+import { keywordPattern } from "./normalize.js";
+
+const CATEGORY_KEYWORDS: [Category, string[]][] = [
+  [
+    "billing",
+    [
+      "charge",
+      "charged",
+      "refund",
+      "invoice",
+      "payment",
+      "subscription",
+      "billing",
+      "استرجاع",
+      "استرداد",
+      "فاتورة",
+      "دفع",
+      "اشتراك",
+      "خصم",
+      "مبلغ"
+    ]
+  ],
+  [
+    "account_access",
+    [
+      "login",
+      "log in",
+      "sign in",
+      "password",
+      "locked",
+      "2fa",
+      "كلمة المرور",
+      "كلمة السر",
+      "تسجيل الدخول",
+      "حسابي مقفل",
+      "رمز التحقق"
+    ]
+  ],
+  [
+    "bug",
+    [
+      "error",
+      "crash",
+      "broken",
+      "not working",
+      "bug",
+      "fails",
+      "exception",
+      "خطأ",
+      "لا يعمل",
+      "عطل",
+      "تعطل",
+      "مش شغال"
+    ]
+  ],
+  [
+    "feature_request",
+    [
+      "feature",
+      "please add",
+      "would be nice",
+      "suggestion",
+      "اقتراح",
+      "اقترح",
+      "ميزة",
+      "أتمنى إضافة"
+    ]
+  ],
+  [
+    "how_to",
+    [
+      "how do i",
+      "how to",
+      "how can i",
+      "where can i",
+      "كيف",
+      "طريقة",
+      "وين",
+      "أين أجد"
+    ]
+  ]
+];
+
+const CATEGORY_RULES = CATEGORY_KEYWORDS.map(([category, keywords]) => ({
+  category,
+  pattern: keywordPattern(keywords)
+}));
+
+export function findCategory(normalizedText: string): Category {
+  const match = CATEGORY_RULES.find(({ pattern }) =>
+    pattern.test(normalizedText)
+  );
+  return match?.category ?? "other";
+}
