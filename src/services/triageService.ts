@@ -8,6 +8,7 @@ import {
 } from "../db/repositories/ticketRepository.js";
 import { slaDueAt } from "../domain/sla.js";
 import { TicketClassifier } from "../triage/classifier.js";
+import { maskPersonalData } from "../triage/mask.js";
 import { runOnce } from "./idempotencyService.js";
 
 async function republishTriaged(ticket: Ticket): Promise<void> {
@@ -47,12 +48,16 @@ export async function triageTicket(
   }
 
   const startedAt = performance.now();
-  const triage = await classifier.classify({
+  const classified = await classifier.classify({
     ticketId: found.ticket.id,
     subject: found.ticket.subject,
     body: found.body
   });
   const latencyMs = Math.round(performance.now() - startedAt);
+  const triage = {
+    ...classified,
+    summary: maskPersonalData(classified.summary)
+  };
 
   const saved = await runOnce("triage", event.id, (manager) =>
     saveTriage(manager, found.ticket, triage, latencyMs)
