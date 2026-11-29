@@ -44,7 +44,12 @@ If the ticket is empty or not a support request: other, low, neutral.
 `;
 
 function removeTicketTags(text: string): string {
-  return text.replace(TICKET_TAG, "");
+  let previous: string;
+  do {
+    previous = text;
+    text = text.replace(TICKET_TAG, "");
+  } while (text !== previous);
+  return text;
 }
 
 export function buildUserMessage(ticket: TicketInput): string {
