@@ -85,7 +85,7 @@ npm run migrate
 npm run seed
 ```
 
-The seed creates 1 admin, 6 agents with different skills and languages, 5 customers and 20 tickets. 5 of the tickets are already assigned, so the seed saves a rules triage for them; the triage worker triages the other 15. On a fresh seed, `GET /admin/ai/usage` therefore shows `fallbackRate: 0.25` even when the LLM never fails. Every account uses the password `Password123!`:
+The seed creates 1 admin, 6 agents with different skills and languages, 5 customers and 20 tickets. 5 of the tickets are already assigned, so the seed saves a rules triage for them; the triage worker triages the other 15. On a fresh seed, `GET /admin/ai/usage` therefore shows `fallbackRate: 0.25` even when the LLM never fails. The seed doesn't publish `ticket.created`: the sweeper sends it for the 15 new tickets once they are 5 minutes old. So start the triage worker and the sweeper, and wait about 6 minutes before checking `/admin/ai/usage`. Until then it shows only the 5 seeded rows (`triaged: 5`, `fallbackRate: 1`). Every account uses the password `Password123!`:
 
 | Role     | Emails                                            |
 | -------- | ------------------------------------------------- |
