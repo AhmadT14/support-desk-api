@@ -821,10 +821,14 @@ SLA (time to first agent reply, from `createdAt`): urgent 1 h, high 4 h, normal 
 
 ```
 Arabic and Persian digits -> 0-9 first, so the patterns below only need \d
-emails                    -> [EMAIL]
-card-like numbers (13-19 digits, spaces/dashes allowed)     -> [CARD]
+emails, in any script (josé@example.com, أحمد@مثال.كوم)    -> [EMAIL]
+card numbers: the whole digit run is 13-19 digits (spaces/dashes allowed)
+  and passes the Luhn check                                 -> [CARD]
+  a longer run (two phones in a row) or a Luhn failure goes to the phone rule
 phone numbers (7+ digits, with +, spaces, dashes, brackets) -> [PHONE]
-  dates like 2026-11-26 or 26/11/2026 are skipped
+  dates like 2026-11-26 or 26/11/2026, with or without a time (10:30), are skipped
+  order numbers (Order #12345678) are masked on purpose: they can't be told
+  apart from a local phone number, and masking too much is the safe side
 order: email, then card, then phone (an email can hold digits, and a card
 number would also look like a phone number)
 ```
