@@ -938,12 +938,23 @@ normalize (src/triage/normalize.ts), run on the original subject + body before a
   normalized text is only used for matching. The summary is built from the
   original text and then masked
 
+matching: a keyword must be a whole word, src/triage/normalize.ts
+  before it    no letter or digit, except an Arabic prefix:
+               و / ف, then ال / ب / ل / ك / بال / كال / لل   (والفاتورة -> billing)
+  after it     an optional short ending, then no letter or digit:
+               s, es, ed, ing, ي, ك, نا, كم, هم, ها, ات, ين, ون  (refunds, اشتراكي)
+  so خدمة مميزة is not feature_request, عطلة is not bug, عناوين is not how_to,
+  and charger is not billing
+  the ending ه is left out on purpose: after normalize, عطلة (a holiday) is
+  عطله, the same as عطل + ه. Feminine words are listed as their own keywords
+  instead (غاضبة, محبطة)
+
 category: first match wins, checked in this order
   billing          charge, charged, refund, invoice, payment, subscription, billing,
                    استرجاع, استرداد, فاتوره, دفع, اشتراك, خصم, مبلغ
   account_access   login, log in, sign in, password, locked, 2fa,
                    كلمه المرور, كلمه السر, تسجيل الدخول, حسابي مقفل, رمز التحقق
-  bug              error, crash, broken, not working, bug, fails, exception,
+  bug              error, crash, broken, not working, bug, fail, exception,
                    خطا, لا يعمل, عطل, تعطل, مش شغال
   feature_request  feature, please add, would be nice, suggestion,
                    اقتراح, اقترح, ميزه, اتمنى اضافه
@@ -974,14 +985,16 @@ priority: first match wins (same rules as the prompt), src/triage/priorityRules.
   that, the LLM path does.
 
 language
-  count Arabic letters (U+0600 to U+06FF) and Latin letters in the original
-  subject + body (unmasked, so no [EMAIL] / [PHONE] placeholders add Latin letters)
+  count Arabic letters (U+0600 to U+06FF) and Latin letters in the masked
+  subject + body with the [EMAIL] / [PHONE] / [CARD] placeholders and URLs
+  (http://, https://, www.) removed, so neither an email address, a URL nor a
+  placeholder adds Latin letters
   more Arabic than Latin -> ar, otherwise en
 
 sentiment (src/triage/sentiment.ts)
   negative  angry, terrible, awful, worst, horrible, unacceptable, frustrated,
             frustrating, disappointed, ridiculous, not happy, fed up,
-            غاضب, زعلان, مستاء, محبط, سيئ, سيء, أسوأ, غير مقبول, مهزلة, تعبت, زفت,
+            غاضب(ة), زعلان(ة), مستاء(ة), محبط(ة), سيئ(ة), سيء, أسوأ, غير مقبول, مهزلة, تعبت, زفت,
             or three or more "!" (full-width ！ counts, normalize turns it into !)
   neutral   everything else
   (rules never return positive: "thanks" shows up in angry tickets too, and a
@@ -1008,8 +1021,10 @@ Tests for normalize sit next to the masking tests. They run normalize on the ori
 LOGIN failed    -> account_access     (lowercase)
 I can’t log in  -> high priority      (curly apostrophe)
 my card is 4111 1111 1111 1111, فاتورة خاطئة -> billing, summary has [CARD]
-لا يعمل a@b.com 0599123456 -> language = ar (6 Arabic letters, 4 Latin: the rules
-                              count the original text, never the placeholders)
+لا يعمل a@b.com 0599123456 -> language = ar (6 Arabic letters, 0 Latin: the email
+                              and phone are masked and the placeholders removed)
+مرحبا، ايميلي ahmad.tayeh.support@example.com -> language = ar (without masking,
+                              the email's 27 Latin letters would win)
 ```
 
 ## 7. Failure handling

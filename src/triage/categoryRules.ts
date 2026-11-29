@@ -45,7 +45,7 @@ const CATEGORY_KEYWORDS: [Category, string[]][] = [
       "broken",
       "not working",
       "bug",
-      "fails",
+      "fail",
       "exception",
       "خطأ",
       "لا يعمل",
