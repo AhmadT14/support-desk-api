@@ -1,6 +1,32 @@
 import type { Category } from "../domain/enums.js";
 import { keywordPattern } from "./normalize.js";
 
+const FEATURE_REQUEST_PHRASES = [
+  "please add",
+  "would be nice",
+  "suggestion",
+  "feature request",
+  "اقتراح",
+  "اقترح",
+  "أتمنى إضافة"
+];
+
+const HOW_TO_PHRASES = [
+  "how do i",
+  "how to",
+  "how can i",
+  "where can i",
+  "كيف",
+  "طريقة",
+  "وين",
+  "أين أجد"
+];
+
+export const QUESTION_OR_REQUEST = keywordPattern([
+  ...FEATURE_REQUEST_PHRASES,
+  ...HOW_TO_PHRASES
+]);
+
 const CATEGORY_KEYWORDS: [Category, string[]][] = [
   [
     "billing",
@@ -54,32 +80,8 @@ const CATEGORY_KEYWORDS: [Category, string[]][] = [
       "مش شغال"
     ]
   ],
-  [
-    "feature_request",
-    [
-      "feature",
-      "please add",
-      "would be nice",
-      "suggestion",
-      "اقتراح",
-      "اقترح",
-      "ميزة",
-      "أتمنى إضافة"
-    ]
-  ],
-  [
-    "how_to",
-    [
-      "how do i",
-      "how to",
-      "how can i",
-      "where can i",
-      "كيف",
-      "طريقة",
-      "وين",
-      "أين أجد"
-    ]
-  ]
+  ["feature_request", ["feature", "ميزة", ...FEATURE_REQUEST_PHRASES]],
+  ["how_to", HOW_TO_PHRASES]
 ];
 
 const CATEGORY_RULES = CATEGORY_KEYWORDS.map(([category, keywords]) => ({

@@ -963,26 +963,39 @@ category: first match wins, checked in this order
   other            nothing matched
 
 priority: first match wins (same rules as the prompt), src/triage/priorityRules.ts
-  urgent   charged twice, charged two times, charged me twice, double charge(d), paid twice,
+  "A ... B" below means A, then up to 2 words, then B
+  ("I can't seem to log in", "تم خصم المبلغ مرتين")
+
+  urgent   charged twice, charged two times, charged me twice, double charge(d),
+           double-charged, paid twice,
            data loss, lost my data, lost all my, data is gone, deleted my data,
            hacked, security issue, security breach, someone else logged in,
            can't / cannot use the app, can't / cannot use the product,
            nothing works, completely down,
-           خصم مرتين, انخصم مرتين, دفعت مرتين, سحب المبلغ مرتين,
+           (خصم | انخصم | سحب) ... مرتين, دفعت مرتين,
            فقدت بياناتي, ضاعت بياناتي, حذفت بياناتي, اختراق, مخترق, تم اختراق,
            لا أستطيع استخدام التطبيق, لا شيء يعمل, متوقف تماما
-  high     can't / cannot log in, can't / cannot login, unable to log in,
-           can't / cannot sign in, locked out, no workaround,
-           لا أستطيع تسجيل الدخول, لا أستطيع الدخول, ما بقدر أدخل, مش قادر أدخل,
-           حسابي مقفل, لا يوجد حل بديل
-  low      category is feature_request or how_to
+  high     (can't | cant | cannot | can not | unable to | not able to |
+            لا يمكنني | لا أستطيع | مش قادر | ما بقدر)
+             ... (log in | login | sign in | signin | تسجيل | أسجل | أدخل | الدخول),
+           account ... locked, account locked, locked out, no workaround,
+           لا أستطيع الدخول, حسابي مقفل, حسابي انقفل, انقفل حسابي, لا يوجد حل بديل
+  low      a how-to question or a feature request, whatever the category:
+           the how_to phrases, and the feature_request phrases without the
+           bare words feature / ميزه
   normal   everything else (bugs with a workaround, billing questions)
 
+  low is decided apart from the category, because the category checks how_to
+  and feature_request last: "How do I reset my password?" is account_access,
+  and its priority is still low (Task: "low: how-to questions and feature
+  requests"). The bare words feature / ميزه are left out of low, so "the export
+  feature is not working" stays normal.
   high is only for a customer who is really blocked (Task: "can't log in").
-  A how-to about passwords stays normal, and a bare "can't" ("can't find the
-  button") doesn't count. "A main feature is broken with no workaround" is only
-  caught when the customer says so ("no workaround"); keywords can't judge
-  that, the LLM path does.
+  A bare "can't" ("can't find the button") doesn't count; the 2-word gap means
+  "can't find the login button" does, which errs on the side of a faster answer.
+  "A main feature is broken with no workaround" is only caught when the
+  customer says so ("no workaround"); keywords can't judge that, the LLM path
+  does.
 
 language
   count Arabic letters (U+0600 to U+06FF) and Latin letters in the masked
@@ -1009,11 +1022,12 @@ Rules results are stored with `method = rules`, so `fallbackRate` can count them
 
 Re-triage is **out of scope**. A ticket is triaged once: `TriageResult` has one row per ticket (`ON CONFLICT DO NOTHING`), and `ticket.triaged` has a ticket-based id, so it can't be published twice. Adding re-triage later would need a history table keyed by `(ticketId, promptVersion)` and a new event type (for example `ticket.retriaged`) that doesn't re-trigger assignment or the urgent alert.
 
-Tests for normalize sit next to the masking tests. They run normalize on the original text, the same as `RuleClassifier`:
+Tests for the rules are in `tests/unit/triage/RuleClassifier.test.ts`. They run normalize on the original text, the same as `RuleClassifier`:
 
 ```
 فاتورة          -> billing     (ة)
-أين أجد الفاتورة -> how_to      (أ, ة)
+أين أجد الفاتورة -> billing, low (أ, ة; billing is checked before how_to,
+                               and low comes from the how-to phrase)
 خطأ في الدفع     -> billing     (أ -> ا, then billing comes first in the order)
 كلمة المرور      -> account_access
 مـــيزة جديدة    -> feature_request   (tatweel, ة)

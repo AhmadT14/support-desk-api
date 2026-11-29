@@ -1,84 +1,88 @@
-import type { Category, Priority } from "../domain/enums.js";
-import { keywordPattern } from "./normalize.js";
+import type { Priority } from "../domain/enums.js";
+import { QUESTION_OR_REQUEST } from "./categoryRules.js";
+import { keywordPattern, phrasePattern } from "./normalize.js";
 
-const PRIORITY_KEYWORDS: [Priority, string[]][] = [
+const CANT = [
+  "can'?t",
+  "cannot",
+  "can not",
+  "unable to",
+  "not able to",
+  "لا يمكنني",
+  "لا أستطيع",
+  "مش قادر",
+  "ما بقدر"
+];
+const LOG_IN = ["log ?in", "sign ?in", "تسجيل", "أسجل", "أدخل", "الدخول"];
+
+const PRIORITY_RULES: [Priority, RegExp[]][] = [
   [
     "urgent",
     [
-      "charged twice",
-      "charged two times",
-      "charged me twice",
-      "double charge",
-      "double charged",
-      "paid twice",
-      "data loss",
-      "lost my data",
-      "lost all my",
-      "data is gone",
-      "deleted my data",
-      "hacked",
-      "security issue",
-      "security breach",
-      "someone else logged in",
-      "can't use the app",
-      "can't use the product",
-      "cannot use the app",
-      "cannot use the product",
-      "nothing works",
-      "completely down",
-      "خصم مرتين",
-      "انخصم مرتين",
-      "دفعت مرتين",
-      "سحب المبلغ مرتين",
-      "فقدت بياناتي",
-      "ضاعت بياناتي",
-      "حذفت بياناتي",
-      "اختراق",
-      "مخترق",
-      "تم اختراق",
-      "لا أستطيع استخدام التطبيق",
-      "لا شيء يعمل",
-      "متوقف تماما"
+      keywordPattern([
+        "charged twice",
+        "charged two times",
+        "charged me twice",
+        "double charge",
+        "double charged",
+        "double-charged",
+        "paid twice",
+        "data loss",
+        "lost my data",
+        "lost all my",
+        "data is gone",
+        "deleted my data",
+        "hacked",
+        "security issue",
+        "security breach",
+        "someone else logged in",
+        "can't use the app",
+        "can't use the product",
+        "can't use the application",
+        "cannot use the application",
+        "cannot use the app",
+        "cannot use the product",
+        "nothing works",
+        "completely down",
+        "دفعت مرتين",
+        "فقدت بياناتي",
+        "ضاعت بياناتي",
+        "حذفت بياناتي",
+        "اختراق",
+        "مخترق",
+        "تم اختراق",
+        "لا أستطيع استخدام التطبيق",
+        "لا شيء يعمل",
+        "متوقف تماما"
+      ]),
+      phrasePattern(["خصم", "انخصم", "سحب"], ["مرتين"])
     ]
   ],
   [
     "high",
     [
-      "can't log in",
-      "can't login",
-      "cannot log in",
-      "cannot login",
-      "unable to log in",
-      "can't sign in",
-      "cannot sign in",
-      "locked out",
-      "no workaround",
-      "لا أستطيع تسجيل الدخول",
-      "لا أستطيع الدخول",
-      "ما بقدر أدخل",
-      "مش قادر أدخل",
-      "حسابي مقفل",
-      "لا يوجد حل بديل"
+      keywordPattern([
+        "locked out",
+        "account locked",
+        "no workaround",
+        "لا أستطيع الدخول",
+        "حسابي مقفل",
+        "حسابي انقفل",
+        "انقفل حسابي",
+        "لا يوجد حل بديل"
+      ]),
+      phrasePattern(CANT, LOG_IN),
+      phrasePattern(["account"], ["locked"])
     ]
   ]
 ];
 
-const PRIORITY_RULES = PRIORITY_KEYWORDS.map(([priority, keywords]) => ({
-  priority,
-  pattern: keywordPattern(keywords)
-}));
-
-const LOW_CATEGORIES: readonly Category[] = ["how_to", "feature_request"];
-
-export function findPriority(
-  normalizedText: string,
-  category: Category
-): Priority {
-  const match = PRIORITY_RULES.find(({ pattern }) =>
-    pattern.test(normalizedText)
+export function findPriority(normalizedText: string): Priority {
+  const match = PRIORITY_RULES.find(([, patterns]) =>
+    patterns.some((pattern) => pattern.test(normalizedText))
   );
   if (match) {
-    return match.priority;
+    return match[0];
   }
-  return LOW_CATEGORIES.includes(category) ? "low" : "normal";
+  return QUESTION_OR_REQUEST.test(normalizedText) ? "low" : "normal";
 }
