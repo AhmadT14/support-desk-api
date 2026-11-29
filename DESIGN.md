@@ -1055,8 +1055,9 @@ permanent error (the same message will never succeed)
 dependency down (the message is fine, something it needs is not)
   examples: PostgreSQL connection refused / timed out / connection errors (SQLSTATE 08xxx, 57P01),
             RabbitMQ publish not confirmed, Discord 5xx or network error
-  only counts as this if a health probe confirms it (PostgreSQL: SELECT 1, RabbitMQ: the
-  connection is down). If the probe passes, it is an unexpected error (below), so
+  only counts as this if a health probe confirms it (PostgreSQL: SELECT 1, RabbitMQ: known
+  down, so the connection is closed or the broker blocked publishers with a memory or disk
+  alarm). If the probe passes, it is an unexpected error (below), so
   a bad message can't hide here and loop forever
   wait 5 s, then nack with requeue = true    (on 4.3+ this does NOT count toward the delivery limit)
   the consumer is not paused: the messages in flight (up to prefetch) keep cycling

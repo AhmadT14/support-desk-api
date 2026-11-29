@@ -279,9 +279,9 @@ async function handleMessage<T>(
       channel.ack(message);
     });
   } catch (error) {
-    if (!(await isPostgresUp())) {
+    if (isKnownDown() || !(await isPostgresUp())) {
       console.error(
-        `${consumer}: PostgreSQL is down, requeueing message ${String(message.properties.messageId)}:`,
+        `${consumer}: a dependency is down (RabbitMQ or PostgreSQL), requeueing message ${String(message.properties.messageId)}:`,
         errorMessage(error)
       );
       await setTimeout(POSTGRES_DOWN_DELAY_MS);
