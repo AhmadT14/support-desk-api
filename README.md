@@ -85,7 +85,7 @@ npm run migrate
 npm run seed
 ```
 
-The seed creates 1 admin, 6 agents with different skills and languages, 5 customers and 20 tickets. Every account uses the password `Password123!`:
+The seed creates 1 admin, 6 agents with different skills and languages, 5 customers and 20 tickets. 5 of the tickets are already assigned, so the seed saves a rules triage for them; the triage worker triages the other 15. On a fresh seed, `GET /admin/ai/usage` therefore shows `fallbackRate: 0.25` even when the LLM never fails. Every account uses the password `Password123!`:
 
 | Role     | Emails                                            |
 | -------- | ------------------------------------------------- |
