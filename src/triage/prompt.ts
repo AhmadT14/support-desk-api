@@ -1,5 +1,6 @@
 import { randomBytes } from "crypto";
 import { TicketInput } from "./classifier.js";
+import { SUMMARY_MAX_LENGTH } from "../domain/constants.js";
 
 const TICKET_TAG = /<\s*\/?\s*ticket[^>]*>/gi;
 
@@ -19,7 +20,7 @@ Answer with one JSON object with these fields:
   priority   low | normal | high | urgent
   language   ar | en (the language most of the ticket is written in)
   sentiment  negative | neutral | positive
-  summary    1-2 sentences describing the problem, max 280 characters,
+  summary    1-2 sentences describing the problem, max ${String(SUMMARY_MAX_LENGTH)} characters,
              in the same language as the ticket, no personal data
 
 Category:

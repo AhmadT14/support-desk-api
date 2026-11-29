@@ -77,7 +77,7 @@ export class LlmClassifier implements TicketClassifier {
       return this.fallback.classify(ticket);
     }
   }
-  async classifyWithLlm(ticket: TicketInput): Promise<Triage> {
+  private async classifyWithLlm(ticket: TicketInput): Promise<Triage> {
     const masked = {
       ticketId: ticket.ticketId,
       subject: maskPersonalData(ticket.subject),
@@ -105,8 +105,9 @@ Return a corrected output.`;
 
   private async ask(ticketId: string, input: string): Promise<ParsedOutput> {
     const startedAt = performance.now();
+    let interaction;
     try {
-      const interaction = await this.client.interactions.create(
+      interaction = await this.client.interactions.create(
         {
           model: this.model,
           system_instruction: SYSTEM_PROMPT,
@@ -124,34 +125,40 @@ Return a corrected output.`;
         },
         { timeout: TIMEOUT_MS, maxRetries: 0 }
       );
-      this.failuresInARow = 0;
-      const parsed = parseOutput(interaction.output_text);
-      const usage = interaction.usage;
-      await this.record(
-        ticketId,
-        startedAt,
-        parsed.ok ? "ok" : "invalid_output",
-        {
-          input: usage?.total_input_tokens ?? 0,
-          output:
-            (usage?.total_output_tokens ?? 0) +
-            (usage?.total_thought_tokens ?? 0)
-        }
-      );
-      return parsed;
     } catch (error) {
       this.noteFailure();
       await this.record(
         ticketId,
         startedAt,
         isTimeout(error) ? "timeout" : "error",
-        {
-          input: 0,
-          output: 0
-        }
+        { input: 0, output: 0 }
       );
       throw error;
     }
+
+    this.failuresInARow = 0;
+    const usage = interaction.usage;
+    const tokens = {
+      input: usage?.total_input_tokens ?? 0,
+      output:
+        (usage?.total_output_tokens ?? 0) + (usage?.total_thought_tokens ?? 0)
+    };
+
+    if (interaction.status !== "completed") {
+      await this.record(ticketId, startedAt, "error", tokens);
+      throw new Error(
+        `LLM interaction ended with status "${interaction.status}"`
+      );
+    }
+
+    const parsed = parseOutput(interaction.output_text);
+    await this.record(
+      ticketId,
+      startedAt,
+      parsed.ok ? "ok" : "invalid_output",
+      tokens
+    );
+    return parsed;
   }
   private async record(
     ticketId: string,

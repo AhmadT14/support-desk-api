@@ -21,6 +21,7 @@ import {
   SENTIMENTS
 } from "../../domain/enums.js";
 import { Ticket } from "./Ticket.js";
+import { SUMMARY_MAX_LENGTH } from "../../domain/constants.js";
 
 @Entity("triage_results")
 @Index("IDX_triage_results_created_at", ["createdAt"])
@@ -63,7 +64,7 @@ export class TriageResult {
   })
   sentiment!: Sentiment;
 
-  @Column({ type: "varchar", length: 280 })
+  @Column({ type: "varchar", length: SUMMARY_MAX_LENGTH })
   summary!: string;
 
   @Column("int")

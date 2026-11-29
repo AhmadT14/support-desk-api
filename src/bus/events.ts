@@ -8,6 +8,7 @@ import {
   SOURCES,
   TicketEventTypes
 } from "../domain/enums.js";
+import { SUMMARY_MAX_LENGTH } from "../domain/constants.js";
 
 const EVENT_ID_NAMESPACE = "3b8f1d2e-7c4a-4e9b-a6d5-2f0c8e1b9a74";
 
@@ -37,7 +38,7 @@ export const TicketTriaged = defineEvent("ticket.triaged", {
   priority: z.enum(PRIORITIES),
   language: z.enum(LANGUAGES),
   method: z.enum(METHODS),
-  summary: z.string().max(280),
+  summary: z.string().max(SUMMARY_MAX_LENGTH),
   slaDueAt: z.iso.datetime()
 });
 

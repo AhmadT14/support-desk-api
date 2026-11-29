@@ -19,3 +19,5 @@ export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
 
 export const AI_USAGE_DEFAULT_DAYS = 30;
 export const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const SUMMARY_MAX_LENGTH = 280;
