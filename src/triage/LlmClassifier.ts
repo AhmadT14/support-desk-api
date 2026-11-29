@@ -13,7 +13,13 @@ import { maskPersonalData } from "./mask.js";
 
 const TIMEOUT_MS = 10_000;
 const MAX_OUTPUT_TOKENS = 2048;
-const USD_PER_MILLION_TOKENS = { input: 0.3, output: 2.5 };
+const USD_PER_MILLION_TOKENS: Record<
+  string,
+  { input: number; output: number }
+> = {
+  "gemini-3.5-flash-lite": { input: 0.3, output: 2.5 },
+  "gemini-3.5-flash": { input: 1.5, output: 9 }
+};
 const BREAKER_FAILURES = 5;
 const BREAKER_OPEN_MS = 60_000;
 
@@ -42,12 +48,21 @@ function parseOutput(text: string | undefined): ParsedOutput {
 export class LlmClassifier implements TicketClassifier {
   private failuresInARow = 0;
   private skipLlmUntil = 0;
+  private readonly price: { input: number; output: number };
   constructor(
     private readonly client: GoogleGenAI,
     private readonly model: string,
     private readonly fallback: TicketClassifier,
     private readonly recordCall: (call: AiCallInput) => Promise<void>
-  ) {}
+  ) {
+    const price = USD_PER_MILLION_TOKENS[model];
+    if (!price) {
+      throw new Error(
+        `No price for model "${model}"; add it to USD_PER_MILLION_TOKENS`
+      );
+    }
+    this.price = price;
+  }
   async classify(ticket: TicketInput): Promise<Triage> {
     if (Date.now() < this.skipLlmUntil) {
       return this.fallback.classify(ticket);
@@ -151,8 +166,7 @@ Return a corrected output.`;
         inputTokens: tokens.input,
         outputTokens: tokens.output,
         costMicroUsd: Math.round(
-          tokens.input * USD_PER_MILLION_TOKENS.input +
-            tokens.output * USD_PER_MILLION_TOKENS.output
+          tokens.input * this.price.input + tokens.output * this.price.output
         ),
         latencyMs: Math.round(performance.now() - startedAt),
         outcome
