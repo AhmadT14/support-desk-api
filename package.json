@@ -20,7 +20,8 @@
     "worker:triage": "npm run build && node dist/workers/triage.js",
     "worker:dead-letters": "npm run build && node dist/workers/deadLetters.js",
     "worker:sweeper": "npm run build && node dist/workers/sweeper.js",
-    "test:integration": "vitest run --project integration"
+    "test:integration": "vitest run --project integration",
+    "try:llm": "npm run build && node dist/scripts/try-llm.js"
   },
   "keywords": [],
   "author": "",

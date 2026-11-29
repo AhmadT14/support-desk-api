@@ -546,6 +546,7 @@ Each failure above has a fix in Phase 2:
 | `npm run worker:triage`                                  | Build, then start the triage worker                                   |
 | `npm run worker:sweeper`                                 | Build, then start the sweeper (republish step only)                   |
 | `npm run worker:dead-letters`                            | Build, then start the dead-letter worker                              |
+| `npm run try:llm`                                        | Send one test ticket to the real LLM and print it (saves nothing)     |
 | `npm run test:unit`                                      | Run the unit tests                                                    |
 | `npm run test:integration`                               | Run the integration tests (needs PostgreSQL)                          |
 | `npm run typecheck`                                      | Type-check without building                                           |
