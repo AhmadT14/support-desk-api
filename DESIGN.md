@@ -662,9 +662,7 @@ The service above assigns one known ticket. The worker decides which ticket to p
 - `ticket.resolved`: no ticket is named, only the freed agent (`data.assigneeId`). The worker picks from the waiting queue, oldest urgent first:
 
 ```
-1. dedupe check (processed_events)
-
-2. candidates: waiting tickets the freed agent has a skill for, no locks
+1. candidates: waiting tickets the freed agent has a skill for, no locks
      SELECT t.id
      FROM tickets t
      JOIN triage_results r ON r."ticketId" = t.id
@@ -673,17 +671,17 @@ The service above assigns one known ticket. The worker decides which ticket to p
      ORDER BY t.priority DESC, t."createdAt"        (uses the waiting-queue index)
      LIMIT 5
 
-3. for each candidate, in order, call the assignment service:
+2. for each candidate, in order, call the assignment service:
      assigned        -> stop
      already taken   -> (the re-check under the lock found status <> 'triaged':
                         another worker or the sweeper got it first) try the next one
      no agent        -> stop. Every agent with this skill is full, and the freed
                         agent is one of them, so the slot is already used
 
-4. insert processed_events: in the transaction that assigned, or on its own
-   when nothing was assigned
-5. if a ticket was assigned: publish ticket.assigned (reason = agent_freed), ack
+3. if a ticket was assigned: publish ticket.assigned (reason = agent_freed), ack
 ```
+
+- **No `processed_events` in the Assignment worker.** The re-check of `status = 'triaged'` under the ticket lock already makes a duplicate harmless: the second copy finds the ticket taken and gets "already taken". For `ticket.triaged`, "already taken" publishes `ticket.assigned` again with the current assignee, so a crash between the commit and the publish loses nothing. The event id is the same (`ticketId + assigneeId`), so consumers drop the copy.
 
 - **The freed agent only selects the candidates.** The service locks and counts every agent with that skill, so it may give the ticket to a different, less-loaded agent. That is fine: the ticket still gets the best agent, and the freed slot stays free for the next event.
 - **One event fills one slot.** A resolve frees exactly one slot, so the handler assigns at most one ticket and does not loop while capacity is left. Any other free capacity is used by the sweeper, which goes through the whole waiting queue every minute.
@@ -735,9 +733,11 @@ Runs every 30 s. Each breached ticket gets its own transaction.
 
 A ticket breaches at most once: `slaBreachedAt` is set either way, so it leaves the partial index and the watcher never picks it again, even if no agent was found.
 
+`slaBreachedAt` marks an escalation by the watcher, not every missed deadline. A ticket resolved in the ≤30 s between its deadline and the next run is never marked. A missed-SLA report uses the timestamps instead: `COALESCE("firstAgentReplyAt", now()) > "slaDueAt"`.
+
 ### Sweeper steps
 
-Runs every minute and does three jobs. Only step 1 is built so far; steps 2 and 3 are not. It never publishes `ticket.triaged` again, so the urgent alert can't fire twice.
+Runs every minute and does three jobs. Steps 1 and 2 are built; step 3 is not yet. It never publishes `ticket.triaged` again, so the urgent alert can't fire twice.
 
 ```
 1. ticket.created that was never confirmed
