@@ -2,6 +2,9 @@ import type { Priority } from "./enums.js";
 
 const HOUR_MS = 60 * 60 * 1000;
 
+export type Clock = () => Date;
+export const systemClock: Clock = () => new Date();
+
 export const SLA_HOURS = {
   urgent: 1,
   high: 4,

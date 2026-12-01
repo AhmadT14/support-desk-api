@@ -21,6 +21,7 @@
     "worker:dead-letters": "npm run build && node dist/workers/deadLetters.js",
     "worker:sweeper": "npm run build && node dist/workers/sweeper.js",
     "worker:assign": "npm run build && node dist/workers/assignment.js",
+    "worker:sla": "npm run build && node dist/workers/slaWatcher.js",
     "test:integration": "vitest run --project integration",
     "try:llm": "npm run build && node dist/scripts/try-llm.js"
   },
