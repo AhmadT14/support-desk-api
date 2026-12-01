@@ -1,5 +1,5 @@
 import { EntityManager } from "typeorm";
-import { publish } from "../bus/eventBus.js";
+import { errorMessage, publish } from "../bus/eventBus.js";
 import { ticketAssigned } from "../bus/events.js";
 import { AppDataSource } from "../db/config.js";
 import {
@@ -8,6 +8,7 @@ import {
   findAgentForAssignment,
   findAssignedTicket,
   findTriagedTicketForAssignment,
+  findWaitingTicketIds,
   saveAssignment
 } from "../db/repositories/assignmentRepository.js";
 import { Category, Language, Priority } from "../domain/enums.js";
@@ -113,4 +114,25 @@ export async function pickAgent(
     return a.id - b.id;
   });
   return chosen ?? null;
+}
+
+export async function assignWaitingTickets(now: Date): Promise<void> {
+  const ids = await findWaitingTicketIds(new Date(now.getTime() - 60_000));
+  for (const id of ids) {
+    try {
+      const result = await assignTicket(id);
+      if (result.kind === "assigned") {
+        await publish(
+          ticketAssigned(id, {
+            assigneeId: result.agentId,
+            previousAssigneeId: result.previousAssigneeId,
+            priority: result.priority,
+            reason: "sweeper"
+          })
+        );
+      }
+    } catch (error: unknown) {
+      console.error(`sweeper: ticket ${id} failed:`, errorMessage(error));
+    }
+  }
 }

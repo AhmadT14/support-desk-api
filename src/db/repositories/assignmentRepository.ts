@@ -131,3 +131,17 @@ export async function findAssignedTicket(
   }
   return { assigneeId: ticket.assigneeId, priority: ticket.priority };
 }
+
+export async function findWaitingTicketIds(
+  olderThan: Date,
+  limit = 100
+): Promise<string[]> {
+  const rows = await AppDataSource.query<{ id: string }[]>(
+    `SELECT id FROM tickets
+WHERE status = 'triaged' AND "updatedAt" < $1
+ORDER BY priority DESC, "createdAt"
+LIMIT $2`,
+    [olderThan, limit]
+  );
+  return rows.map((row) => row.id);
+}

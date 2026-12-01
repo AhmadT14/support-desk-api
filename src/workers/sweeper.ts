@@ -7,6 +7,7 @@ import { AppDataSource } from "../db/config.js";
 import { setTimeout } from "node:timers/promises";
 import { onShutdown } from "../shutdown.js";
 import { republishUnconfirmedTickets } from "../services/ticketService.js";
+import { assignWaitingTickets } from "../services/assignmentService.js";
 
 const INTERVAL_MS = 60 * 1000;
 const stopping = new AbortController();
@@ -19,7 +20,15 @@ async function run(): Promise<void> {
     try {
       await republishUnconfirmedTickets();
     } catch (error: unknown) {
-      console.error(`sweeper: run failed:`, errorMessage(error));
+      console.error(
+        `sweeper: unconfirmed tickets failed:`,
+        errorMessage(error)
+      );
+    }
+    try {
+      await assignWaitingTickets(new Date());
+    } catch (error: unknown) {
+      console.error(`sweeper: waiting tickets failed:`, errorMessage(error));
     }
     try {
       await setTimeout(INTERVAL_MS, undefined, { signal: stopping.signal });
