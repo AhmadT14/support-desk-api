@@ -70,7 +70,6 @@ Ticket {
   discordToken: string or null       // interaction token for the follow-up message, valid 15 min, never logged, set to null by the sweeper once expired
   createdAt: timestamp
   updatedAt: timestamp               // set on every status change, used by the sweeper
-  createdEventPublishedAt: timestamp or null   // set when the broker confirms ticket.created, the sweeper only republishes while null
   slaDueAt: timestamp or null        // createdAt + SLA(priority), set by triage
   firstAgentReplyAt: timestamp or null   // first agent message, stops the SLA clock
   slaBreachedAt: timestamp or null
@@ -79,11 +78,20 @@ index (customerId, createdAt)                  // customer: own tickets, newest 
 index (assigneeId, status)                          // agent: assigned tickets, open-ticket count
 index (status, priority DESC, createdAt)            // waiting queue: oldest urgent first
 index (status, updatedAt)                           // sweeper: waiting triaged tickets
-partial index (createdAt)
-  WHERE createdEventPublishedAt IS NULL               // sweeper: ticket.created never confirmed
 partial index (slaDueAt)
   WHERE status IN ('triaged', 'assigned')
     AND slaBreachedAt IS NULL AND firstAgentReplyAt IS NULL   // SLA watcher, one indexed query
+
+
+Outbox {
+  id: bigint, primary key            // auto-increment, the relay publishes in id order
+  eventId: uuid, unique              // the envelope id, a second insert of the same event does nothing
+  type: string                       // routing key
+  payload: jsonb                     // the whole envelope, published as is
+  createdAt: timestamp
+  publishedAt: timestamp or null     // set by the relay after the broker confirms
+}
+partial index (id) WHERE publishedAt IS NULL          // relay: unpublished rows, oldest first
 
 
 TicketMessage {
@@ -224,8 +232,8 @@ Notes:
 - Short ticket id: `'#' + ticket.id.slice(0, 4).toUpperCase()`, the first 4 hex digits of the uuid (e.g. `#A1B2`). It is computed from the stored uuid every time, never stored. It is for display only and not unique (65 536 values), so nothing looks a ticket up by it. The dashboard and API use the full uuid.
 - Duplicate Discord interaction (Discord retries, same interaction id):
   - `INSERT ... ON CONFLICT ("sourceRef") DO NOTHING RETURNING id`
-  - a row came back -> new ticket: insert the first message, commit, answer, publish `ticket.created`
-  - no row came back -> it's a duplicate. `SELECT` the existing ticket by `sourceRef`, and answer with the **same** ephemeral confirmation (same `#A1B2`, since it comes from the same uuid). No second message, no new `discordToken`, and **no publish**. The first request already published. If that publish was lost, the sweeper republishes it.
+  - a row came back -> new ticket: insert the first message and write `ticket.created` to the outbox, commit, answer
+  - no row came back -> it's a duplicate. `SELECT` the existing ticket by `sourceRef`, and answer with the **same** ephemeral confirmation (same `#A1B2`, since it comes from the same uuid). No second message, no new `discordToken`, and **no outbox row**. The first request already committed its `ticket.created`, and the relay sends it.
   - two copies at the same moment: the second `INSERT` waits for the first to commit, then does nothing, so it takes the duplicate path.
 - `POST /tickets/:id/messages`: when the author is the ticket's agent and `firstAgentReplyAt` is null, it is set to `now()` with a guarded `UPDATE ... WHERE "firstAgentReplyAt" IS NULL`. Customer messages never set it.
 - Discord-only customers have no password, so they can't log in. They only use `/ticket`.
@@ -455,18 +463,14 @@ publish
   (memory or disk alarm) and hasn't sent connection.unblocked yet.
   If it is known down, the publish fails at once, with no wait
 
-  workers, sweeper, SLA watcher, POST /admin/dead-letters/:id/replay
-    wait for the broker confirm, no confirm within 5 s -> the publish failed
+  only two callers publish:
+    the outbox relay (every ticket event) and POST /admin/dead-letters/:id/replay
+    both wait for the broker confirm, no confirm within 5 s -> the publish failed
 
-  request paths: POST /tickets, Discord /ticket, PATCH /tickets/:id/status
-    never wait for the confirm. Send the response right after the commit, then publish
-    the confirm is handled in the background:
-      ticket.created confirmed  -> UPDATE ticket SET createdEventPublishedAt = now()
-      failed / no confirm in 5 s -> log it
-        ticket.created:  the sweeper republishes later
-        ticket.resolved: not republished, an accepted gap (see §7 Failing halfway)
-    so a blocked broker can't hold the response: Discord's 3 s deadline
-    and the API's latency target don't depend on RabbitMQ
+  everything else (API, triage, assignment, SLA watcher, sweeper) never publishes:
+    it writes the event to the outbox in the same transaction as its change
+    (see §7 The outbox). Request paths never touch RabbitMQ, so Discord's 3 s
+    deadline and the API's latency target don't depend on it
 
 consume
   prefetch 10 (triage: 3, to not flood the LLM provider)
@@ -507,19 +511,20 @@ Up to 4.2, a 30 s PostgreSQL outage with "backoff then nack" would use up every 
 
 ## 5. Flow
 
+Every producer writes its event to the outbox; the outbox relay is the one that publishes it.
+
 ```
-API          publishes ticket.created       --> triage.q, notifier.q, eventlog.q
-Triage       publishes ticket.triaged       --> assignment.q, notifier.q, eventlog.q
-Assignment   publishes ticket.assigned      --> notifier.q, eventlog.q
-API          publishes ticket.resolved      --> assignment.q, notifier.q, eventlog.q
-SLA watcher  publishes ticket.sla_breached  --> notifier.q, eventlog.q
-SLA watcher  publishes ticket.assigned      --> notifier.q, eventlog.q   (when it reassigns)
-Sweeper      publishes ticket.created       --> triage.q, notifier.q, eventlog.q   (never confirmed)
-Sweeper      publishes ticket.assigned      --> notifier.q, eventlog.q   (waiting ticket got an agent)
+API          writes ticket.created       --> triage.q, notifier.q, eventlog.q
+Triage       writes ticket.triaged       --> assignment.q, notifier.q, eventlog.q
+Assignment   writes ticket.assigned      --> notifier.q, eventlog.q
+API          writes ticket.resolved      --> assignment.q, notifier.q, eventlog.q
+SLA watcher  writes ticket.sla_breached  --> notifier.q, eventlog.q
+SLA watcher  writes ticket.assigned      --> notifier.q, eventlog.q   (when it reassigns)
+Sweeper      writes ticket.assigned      --> notifier.q, eventlog.q   (waiting ticket got an agent)
 Event log    writes event_log, then signals support.live --> live.<instanceId> (each API reads event_log)
 ```
 
-Each worker is its own process: `npm run worker:triage`, `worker:assign`, `worker:notify`, `worker:sla`, `worker:sweeper`, `worker:event-log`, `worker:dead-letters`. They share code but no memory, and only talk through events.
+Each worker is its own process: `npm run worker:triage`, `worker:assign`, `worker:notify`, `worker:sla`, `worker:sweeper`, `worker:outbox`, `worker:event-log`, `worker:dead-letters`. They share code but no memory, and only talk through events.
 
 ### Live updates (SSE)
 
@@ -737,20 +742,10 @@ A ticket breaches at most once: `slaBreachedAt` is set either way, so it leaves 
 
 ### Sweeper steps
 
-Runs every minute and does three jobs. Steps 1 and 2 are built; step 3 is not yet. It never publishes `ticket.triaged` again, so the urgent alert can't fire twice.
+Runs every minute and does two jobs. Step 1 is built; step 2 is not yet (Phase 5). It never publishes itself: what it changes goes through the outbox. It doesn't need RabbitMQ.
 
 ```
-1. ticket.created that was never confirmed
-     WHERE createdEventPublishedAt IS NULL AND status = 'new'
-       AND createdAt < now() - 5 min                     (partial index)
-     ORDER BY createdAt                                  (oldest first)
-     LIMIT 100
-     publish ticket.created (same ticket-based id as the API used)
-     broker confirms -> UPDATE ticket SET createdEventPublishedAt = now()
-   A ticket that is only waiting in triage.q (triage worker stopped) already has
-   createdEventPublishedAt set, so the sweeper leaves it alone.
-
-2. triaged tickets still waiting for an agent
+1. triaged tickets still waiting for an agent
      WHERE status = 'triaged' AND updatedAt < now() - 1 min
      ORDER BY priority DESC, createdAt                   (oldest urgent first)
      LIMIT 100
@@ -758,13 +753,13 @@ Runs every minute and does three jobs. Steps 1 and 2 are built; step 3 is not ye
    for each ticket, call the same assignment service the Assignment worker uses:
      BEGIN, lock the ticket and re-check status = 'triaged',
      lock candidate agents, pick one, update ticket + lastAssignedAt, COMMIT
-     agent found  -> publish ticket.assigned (reason = sweeper)
+     agent found  -> ticket.assigned (reason = sweeper) written to the outbox, same transaction
      no agent     -> nothing changes, try again next minute
+   unlike the ticket.resolved handler, a "no agent" doesn't stop the loop: the tickets
+   need different skills, so a full group says nothing about the next ticket
 
-3. Discord tokens older than 15 min -> SET discordToken = null
+2. Discord tokens older than 15 min -> SET discordToken = null
 ```
-
-The API also sets `createdEventPublishedAt` when the broker confirms its own publish. If the API crashes between the confirm and that UPDATE, the sweeper publishes a copy with the same id, and consumers drop it.
 
 ## 6. AI triage
 
@@ -1078,7 +1073,7 @@ connection lost while holding a message
 no agent available (not an error)
   ack the message, leave the ticket in "triaged"
   it is picked up on the next ticket.resolved, or by the sweeper, which calls
-  the assignment service and publishes ticket.assigned (see Sweeper steps)
+  the assignment service (see Sweeper steps)
 
 Discord interaction token expired (not an error)
   the "An agent is on it." follow-up for a Discord ticket is skipped, logged, and acked
@@ -1088,33 +1083,33 @@ Discord interaction token expired (not an error)
 ### Failing halfway
 
 ```
-API (creates the ticket)
+Every producer writes its event to the outbox in the same transaction as its change,
+so "crash after commit, before publish" no longer exists for any of them: the event
+committed with the change, and the relay sends it (see The outbox below).
+
+API (creates or resolves the ticket)
   crash before commit        nothing saved, the client gets an error and retries
-  crash after commit,        ticket exists in status "new" but no event was published
-  before publish             (the sweeper republishes it)
+  crash after commit         ticket and event are both saved, the relay publishes it
 
 Triage
-  steps: dedupe, load ticket, call LLM (masked inside), save AiCall,
-         commit processed_events + TriageResult + ticket, publish, ack
+  steps: load ticket, status <> 'new' -> ack (already done), call LLM (masked inside),
+         save AiCall, commit processed_events + TriageResult + ticket + outbox, ack
 
   crash before commit        no ack, message redelivered, runs again
                              (worst case: one extra LLM call, AiCall shows it)
-  crash after commit,        on redelivery processed_events has the event,
-  before publish             so Triage skips the work and republishes ticket.triaged
-                             (same deterministic id)
-  crash after publish,       redelivered, same path, a duplicate ticket.triaged
-  before ack                 goes out with the same id, Assignment drops it
+  crash after commit,        on redelivery status is 'triaged', so it returns before the
+  before ack                 LLM and acks. ticket.triaged is already in the outbox
+  two copies at once         both call the LLM, only one passes processed_events,
+                             the other saves nothing
 
 Assignment
-  steps: dedupe, lock candidate agents, pick one, update ticket, commit, publish, ack
+  steps: lock the ticket, lock candidate agents, pick one, update ticket + outbox,
+         commit, ack
 
   crash before commit        redelivered, runs again
-  crash after commit,        redelivered, processed_events has it, so Assignment
-  before publish             reads the existing assigneeId and republishes ticket.assigned
-                             (ticket.triaged only. A ticket.resolved event doesn't name
-                             the ticket it led to, so its redelivery is dropped: the
-                             ticket is assigned and shows in the agent's list, but that
-                             one ticket.assigned event is not published)
+  crash after commit,        redelivered, the ticket is no longer 'triaged' -> skipped, ack.
+  before ack                 ticket.assigned is already in the outbox (also for the
+                             ticket.resolved branch)
   no agent available         ack, wait for ticket.resolved or the sweeper
 
 Notifier
@@ -1150,30 +1145,21 @@ Notifier
                              Discord answers 404     -> logged, acked, no retry, no dead letter
 
 SLA watcher
-  breach + reassign are one transaction, then publish
+  breach + reassign + both events (outbox) are one transaction
   crash before commit        nothing changed, the next run finds the same tickets
-  crash after commit,        slaBreachedAt is already set, so the breach event is lost.
-  before publish             Same gap as POST /tickets, closed by the outbox bonus
+  crash after commit         the breach and its events are saved, the relay publishes them
   two watchers at once       both lock the ticket (SELECT ... FOR UPDATE) and re-check the breach
                              condition. The second one waits for the first to commit, then
                              sees slaBreachedAt already set and rolls back (§5 SLA watcher steps)
 
-API (resolves the ticket, PATCH /tickets/:id/status)
-  the status change is committed, the response is sent, then ticket.resolved is published
-  without waiting for the confirm
-  publish lost               accepted gap, on purpose: unlike ticket.created there is no
-  (crash after commit, or    resolvedEventPublishedAt and no sweeper step behind it
-  the broker never confirms)   - the ticket itself is correct: status = resolved in PostgreSQL,
-                                 and GET /tickets returns it as resolved
-                               - the freed slot is still used: the sweeper (step 2) assigns
-                                 a waiting ticket within a minute
-                               - lost: the notifier and the event log never get this resolve,
-                                 so an open dashboard keeps showing the ticket as open until
-                                 it loads the list again
-                             Same kind of gap as the SLA watcher above, closed by the outbox
-                             bonus. A lost ticket.created leaves a ticket stuck in "new", so
-                             it gets a sweeper step. A lost ticket.resolved only leaves a
-                             stale live view, so it doesn't get a column and a step of its own
+Outbox relay
+  steps: BEGIN, lock unpublished rows in id order (FOR UPDATE SKIP LOCKED),
+         publish each and wait for the confirm, SET publishedAt, COMMIT
+  publish fails              stop at that row (break), mark the ones before it, the rest
+                             wait for the next loop. Order is kept
+  crash after a confirm,     publishedAt rolls back, the row is published again next loop
+  before commit              with the same eventId, and every consumer drops the copy
+  relay stopped              events wait in the table and go out in order when it starts
 
 Event-log worker
   steps: insert event_log ON CONFLICT DO NOTHING, commit, signal support.live, ack
@@ -1193,17 +1179,14 @@ Dead-letter worker
 
 ```
 API
-  POST /tickets and /ticket: the ticket is already committed, so still return 201
-  (or the Discord confirmation). Don't return an error after a successful write:
-  the client would retry and create a second ticket.
-  the event is not sent, so the ticket sits in "new" until the sweeper republishes it
-  PATCH /tickets/:id/status: the resolve is committed and returns 200, but
-  ticket.resolved is lost and not republished (accepted, see Failing halfway)
+  POST /tickets, /ticket and PATCH /tickets/:id/status work normally: they only
+  write to PostgreSQL (ticket + outbox row) and never call RabbitMQ.
+  the events wait in the outbox and the relay sends them once the broker is back
   GET /health -> 503 { postgres: "up", rabbitmq: "down" }
   POST /admin/dead-letters/:id/replay -> 503 DEPENDENCY_UNAVAILABLE (nothing changed yet)
   broker up but blocking publishers (memory / disk alarm): the connection looks open,
-  but connection.blocked marks it as known down. Request paths still answer at once
-  (they never wait for a confirm), and the replay endpoint returns 503 at once
+  but connection.blocked marks it as known down. Request paths are not affected
+  (they never publish), and the replay endpoint returns 503 at once
   no signals arrive: SSE clients stay connected, and the 15 s drain still
   sends any rows already in event_log. Nothing new is logged until the broker is back
 
@@ -1213,10 +1196,13 @@ Workers
   amqp-connection-manager reconnects and resubscribes, the topology is asserted again
   nothing is lost, because queues are durable and messages persistent
 
-A worker that finished its DB write but cannot publish
-  same as "crash after commit, before publish": the publish throws,
-  the handler doesn't ack, the message is redelivered after reconnect,
-  processed_events makes it skip the work and only republish
+Outbox relay
+  every publish fails at once (known down), relayOutbox publishes nothing and the
+  loop waits 500 ms between tries. Rows stay unpublished, nothing is lost
+  workers keep committing their work and acking, because they only write the outbox
+
+SLA watcher, sweeper
+  not affected: they only use PostgreSQL
 
 When the broker comes back
   queued messages flow again, and idempotent consumers handle any duplicates
@@ -1238,17 +1224,35 @@ Stream       fails when connecting (before the headers): 503. Fails during repla
              close the connection, so the browser reconnects with the last id it received
 ```
 
-### The publish gap
+### The outbox
 
-`POST /tickets` saves the ticket, then publishes. If the process dies between the two, or RabbitMQ is down, the ticket is saved but no `ticket.created` goes out.
+Saving a change in PostgreSQL and publishing its event to RabbitMQ are two writes to two systems, and nothing can make both happen or neither. Publishing after the commit left a gap: a crash or a broker outage between the two saved the change and lost the event. The outbox turns the two writes into one.
 
-What I chose:
+```
+producer (API, triage, assignment, SLA watcher, sweeper)
+  BEGIN
+    change the ticket
+    INSERT INTO outbox (eventId, type, payload) ON CONFLICT (eventId) DO NOTHING
+  COMMIT                       the change and its event are saved together, or neither
 
-- Return `201` anyway, because the write succeeded.
-- Don't wait for the confirm before answering. The response goes out right after the commit, so a slow or blocked broker can't push `/ticket` past Discord's 3 s deadline (which would show "The application did not respond" for a ticket that was created).
-- The API sets `createdEventPublishedAt` in the background once the broker confirms. The sweeper (a small process that runs every minute) republishes `ticket.created` only for tickets that are still `new` with `createdEventPublishedAt IS NULL` after 5 minutes.
-- A ticket whose event is already in `triage.q` but not handled yet (for example, the triage worker is stopped) has the timestamp set, so the sweeper doesn't add copies. Any copy that does go out has the same ticket-based id, so it is dropped.
-- So while the sweeper is running, the gap is a delay, not a lost ticket: a few minutes once RabbitMQ is back, or longer for a big backlog, since each run takes at most 100 tickets. If the sweeper is stopped, these tickets stay `new` until it starts again.
+outbox relay (worker:outbox, one process)
+  loop
+    BEGIN
+      SELECT id, payload FROM outbox WHERE "publishedAt" IS NULL
+        ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED       (partial index)
+      for each row in order: publish, wait for the confirm
+        a publish fails -> stop, the later rows wait (keeps the order)
+      UPDATE outbox SET "publishedAt" = now() WHERE id IN (the confirmed ones)
+    COMMIT
+    a full batch of 100 -> go again at once, otherwise wait 500 ms
+```
+
+- **Never lost:** an event exists exactly when its change was committed. The relay retries until the broker confirms.
+- **Duplicates are possible:** a crash after a confirm but before the relay's commit publishes that row again. It has the same `eventId`, so every consumer drops it (status re-check, `processed_events`, `ON CONFLICT`). This is at-least-once delivery, and the consumers make the effects exactly-once.
+- **In order:** rows go out by `id`, so a `ticket.sla_breached` always goes out before the `ticket.assigned` written after it.
+- **The event is checked before it's saved:** `addToOutbox` runs the event's Zod schema, so an invalid event fails inside the producer's transaction instead of blocking the relay later.
+- **The API never talks to RabbitMQ:** a slow or down broker can't push `/ticket` past Discord's 3 s deadline, and `201` always means the ticket and its event are both saved.
+- **Cost:** one more process, up to ~500 ms between the commit and the publish, and published rows stay in the table (a cleanup job can delete old ones).
 
 ## 8. Folder structure
 
@@ -1272,7 +1276,7 @@ Smart_Support_Desk/
       topology.ts                       exchanges, queues, bindings (§4)
       eventBus.ts                       publish / subscribe, the only amqplib import
       events.ts                         envelope + event schemas (§3)
-    services/                 [shared]  tickets (API), assignment (Assignment worker, SLA watcher, sweeper)
+    services/                 [shared]  tickets (API), assignment (Assignment worker, sweeper), sla (SLA watcher), outbox (relay)
     api/                      [API]     routes, auth (JWT, password hashing), SSE stream
     middlewares/              [API]     authenticate, requireRole, validate
     types/                    [API]     Express type extensions (req.user)
@@ -1282,7 +1286,7 @@ Smart_Support_Desk/
       prompt.ts                         the prompt and PROMPT_VERSION (§6)
     workers/                  [one entry point per worker]
       triage.ts  assignment.ts  notifier.ts  slaWatcher.ts
-      sweeper.ts  eventLog.ts  deadLetters.ts
+      sweeper.ts  outboxRelay.ts  eventLog.ts  deadLetters.ts
     app.ts                    [API]     entry point
   tests/
     unit/                               no database, no broker, repositories faked
