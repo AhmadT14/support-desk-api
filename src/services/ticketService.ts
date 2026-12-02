@@ -1,7 +1,6 @@
 import type { AuthUser } from "../auth/jwt.js";
 import { findOrCreateDiscordCustomer } from "../db/repositories/userRepository.js";
 import {
-  findNewUnPublishedTickets,
   findTicketById,
   findTicketBySourceRef,
   findTicketForUpdate,
@@ -9,7 +8,6 @@ import {
   insertDiscordTicket,
   insertTicket,
   insertTicketMessage,
-  markCreatedEventPublished,
   markFirstAgentReply,
   saveTicketStatus,
   type TicketFilter,
@@ -34,39 +32,15 @@ import {
   InvalidStatusChangeError,
   TicketNotFoundError
 } from "../errors/appErrors.js";
-import {
-  errorMessage,
-  publish,
-  publishInBackground,
-  isKnownDown
-} from "../bus/eventBus.js";
 import { ticketCreated, ticketResolved } from "../bus/events.js";
 import type { Ticket } from "../db/entities/Ticket.js";
+import { addToOutbox } from "../db/repositories/outboxRepository.js";
 
 function ticketCreatedEvent(ticket: Ticket) {
   return ticketCreated(ticket.id, {
     customerId: ticket.customerId,
     source: ticket.source
   });
-}
-
-function publishTicketCreated(ticket: Ticket): void {
-  publishInBackground(ticketCreatedEvent(ticket), () =>
-    markCreatedEventPublished(ticket.id)
-  );
-}
-
-export async function republishUnconfirmedTickets(): Promise<void> {
-  const tickets = await findNewUnPublishedTickets();
-  for (const ticket of tickets) {
-    if (isKnownDown()) break;
-    try {
-      await publish(ticketCreatedEvent(ticket));
-      await markCreatedEventPublished(ticket.id);
-    } catch (error: unknown) {
-      console.error(`publish failed for ${ticket.id}:`, errorMessage(error));
-    }
-  }
 }
 
 export async function createTicket(
@@ -85,11 +59,10 @@ export async function createTicket(
       authorId: user.id,
       body: body.body
     });
+    await addToOutbox(manager, ticketCreatedEvent(created));
 
     return created;
   });
-
-  publishTicketCreated(ticket);
 
   return ticketResponseSchema.parse(ticket);
 }
@@ -105,7 +78,7 @@ export interface DiscordTicketInput {
 export async function createDiscordTicket(
   input: DiscordTicketInput
 ): Promise<TicketResponse> {
-  const { ticket, isNew } = await AppDataSource.transaction(async (manager) => {
+  const { ticket } = await AppDataSource.transaction(async (manager) => {
     const customer = await findOrCreateDiscordCustomer(
       manager,
       input.discordUserId
@@ -130,13 +103,9 @@ export async function createDiscordTicket(
       authorId: customer.id,
       body: input.body
     });
-
+    await addToOutbox(manager, ticketCreatedEvent(created));
     return { ticket: created, isNew: true };
   });
-
-  if (isNew) {
-    publishTicketCreated(ticket);
-  }
 
   return ticketResponseSchema.parse(ticket);
 }
@@ -265,16 +234,15 @@ export async function changeTicketStatus(
       );
     }
 
-    return saveTicketStatus(manager, ticket, body.status);
+    const saved = await saveTicketStatus(manager, ticket, body.status);
+    if (body.status === "resolved" && saved.assigneeId !== null) {
+      await addToOutbox(
+        manager,
+        ticketResolved(saved.id, { assigneeId: saved.assigneeId })
+      );
+    }
+    return saved;
   });
-
-  if (body.status === "resolved" && updatedTicket.assigneeId !== null) {
-    publishInBackground(
-      ticketResolved(updatedTicket.id, {
-        assigneeId: updatedTicket.assigneeId
-      })
-    );
-  }
 
   return ticketResponseSchema.parse(updatedTicket);
 }

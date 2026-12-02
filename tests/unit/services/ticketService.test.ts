@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthUser } from "../../../src/auth/jwt.js";
-import { publishInBackground } from "../../../src/bus/eventBus.js";
 import type { Ticket } from "../../../src/db/entities/Ticket.js";
 import type { TicketMessage } from "../../../src/db/entities/TicketMessage.js";
 import type { TriageResult } from "../../../src/db/entities/TriageResult.js";
@@ -13,10 +12,10 @@ import {
   insertDiscordTicket,
   insertTicket,
   insertTicketMessage,
-  markCreatedEventPublished,
   markFirstAgentReply,
   saveTicketStatus
 } from "../../../src/db/repositories/ticketRepository.js";
+import { addToOutbox } from "../../../src/db/repositories/outboxRepository.js";
 import { findOrCreateDiscordCustomer } from "../../../src/db/repositories/userRepository.js";
 import type { TicketStatus } from "../../../src/domain/enums.js";
 import {
@@ -52,15 +51,14 @@ vi.mock("../../../src/db/repositories/ticketRepository.js", () => ({
   insertDiscordTicket: vi.fn(),
   insertTicket: vi.fn(),
   insertTicketMessage: vi.fn(),
-  markCreatedEventPublished: vi.fn(),
   markFirstAgentReply: vi.fn(),
   saveTicketStatus: vi.fn()
 }));
 vi.mock("../../../src/db/repositories/userRepository.js", () => ({
   findOrCreateDiscordCustomer: vi.fn()
 }));
-vi.mock("../../../src/bus/eventBus.js", () => ({
-  publishInBackground: vi.fn()
+vi.mock("../../../src/db/repositories/outboxRepository.js", () => ({
+  addToOutbox: vi.fn()
 }));
 
 const TICKET_ID = "3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b";
@@ -84,7 +82,6 @@ function buildTicket(overrides: Partial<Ticket> = {}): Ticket {
     discordToken: null,
     createdAt: CREATED_AT,
     updatedAt: CREATED_AT,
-    createdEventPublishedAt: null,
     slaDueAt: null,
     firstAgentReplyAt: null,
     slaBreachedAt: null,
@@ -141,11 +138,11 @@ beforeEach(() => {
   vi.resetAllMocks();
 });
 
-function publishedEvent() {
-  expect(publishInBackground).toHaveBeenCalledOnce();
-  const [event, onConfirmed] =
-    vi.mocked(publishInBackground).mock.calls[0] ?? [];
-  return { event, onConfirmed };
+function outboxEvent() {
+  expect(addToOutbox).toHaveBeenCalledOnce();
+  const [usedManager, event] = vi.mocked(addToOutbox).mock.calls[0] ?? [];
+  expect(usedManager).toBe(manager);
+  return event;
 }
 
 describe("createTicket", () => {
@@ -183,7 +180,6 @@ describe("createTicket", () => {
 
     expect(result).not.toHaveProperty("sourceRef");
     expect(result).not.toHaveProperty("discordToken");
-    expect(result).not.toHaveProperty("createdEventPublishedAt");
   });
 
   it("fails when the first message can't be saved", async () => {
@@ -195,26 +191,19 @@ describe("createTicket", () => {
     await expect(
       createTicket(customer, { subject: "Can't log in", body: "Details" })
     ).rejects.toThrow("insert failed");
-    expect(publishInBackground).not.toHaveBeenCalled();
+    expect(addToOutbox).not.toHaveBeenCalled();
   });
 
-  it("publishes ticket.created after the commit and marks it published once confirmed", async () => {
+  it("writes ticket.created to the outbox in the same transaction", async () => {
     vi.mocked(insertTicket).mockResolvedValue(buildTicket());
-    vi.mocked(markCreatedEventPublished).mockResolvedValue(undefined);
 
     await createTicket(customer, { subject: "Can't log in", body: "Details" });
 
-    const { event, onConfirmed } = publishedEvent();
-    expect(event).toMatchObject({
+    expect(outboxEvent()).toMatchObject({
       type: "ticket.created",
       ticketId: TICKET_ID,
       data: { customerId: customer.id, source: "api" }
     });
-    expect(markCreatedEventPublished).not.toHaveBeenCalled();
-
-    await onConfirmed?.();
-
-    expect(markCreatedEventPublished).toHaveBeenCalledWith(TICKET_ID);
   });
 });
 
@@ -258,7 +247,7 @@ describe("createDiscordTicket", () => {
     expect(result).toEqual(
       ticketResponse({ customerId: 42, source: "discord" })
     );
-    expect(publishedEvent().event).toMatchObject({
+    expect(outboxEvent()).toMatchObject({
       type: "ticket.created",
       ticketId: TICKET_ID,
       data: { customerId: 42, source: "discord" }
@@ -281,7 +270,7 @@ describe("createDiscordTicket", () => {
     expect(result).toEqual(
       ticketResponse({ customerId: 42, source: "discord", status: "triaged" })
     );
-    expect(publishInBackground).not.toHaveBeenCalled();
+    expect(addToOutbox).not.toHaveBeenCalled();
   });
 });
 
@@ -528,10 +517,10 @@ describe("changeTicketStatus", () => {
       `A ticket can't go from ${from} to ${to}`
     );
     expect(saveTicketStatus).not.toHaveBeenCalled();
-    expect(publishInBackground).not.toHaveBeenCalled();
+    expect(addToOutbox).not.toHaveBeenCalled();
   });
 
-  it("publishes ticket.resolved with the assignee after resolving", async () => {
+  it("writes ticket.resolved with the assignee to the outbox when resolving", async () => {
     vi.mocked(findTicketForUpdate).mockResolvedValue(
       buildTicket({ status: "assigned", assigneeId: agent.id })
     );
@@ -541,13 +530,11 @@ describe("changeTicketStatus", () => {
 
     await changeTicketStatus(agent, TICKET_ID, { status: "resolved" });
 
-    const { event, onConfirmed } = publishedEvent();
-    expect(event).toMatchObject({
+    expect(outboxEvent()).toMatchObject({
       type: "ticket.resolved",
       ticketId: TICKET_ID,
       data: { assigneeId: agent.id }
     });
-    expect(onConfirmed).toBeUndefined();
   });
 
   it("doesn't publish ticket.resolved when the ticket has no assignee", async () => {
@@ -560,7 +547,7 @@ describe("changeTicketStatus", () => {
 
     await changeTicketStatus(admin, TICKET_ID, { status: "resolved" });
 
-    expect(publishInBackground).not.toHaveBeenCalled();
+    expect(addToOutbox).not.toHaveBeenCalled();
   });
 
   it("doesn't publish anything when a ticket is closed", async () => {
@@ -573,7 +560,7 @@ describe("changeTicketStatus", () => {
 
     await changeTicketStatus(agent, TICKET_ID, { status: "closed" });
 
-    expect(publishInBackground).not.toHaveBeenCalled();
+    expect(addToOutbox).not.toHaveBeenCalled();
   });
 
   it("throws TicketNotFoundError when no ticket is in the user's scope", async () => {

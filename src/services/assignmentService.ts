@@ -1,17 +1,19 @@
 import { EntityManager } from "typeorm";
-import { errorMessage, publish } from "../bus/eventBus.js";
-import { ticketAssigned } from "../bus/events.js";
+import { errorMessage } from "../bus/eventBus.js";
+import { EventOf, ticketAssigned } from "../bus/events.js";
 import { AppDataSource } from "../db/config.js";
 import {
   AgentForAssignment,
   countOpenTickets,
   findAgentForAssignment,
-  findAssignedTicket,
   findTriagedTicketForAssignment,
   findWaitingTicketIds,
   saveAssignment
 } from "../db/repositories/assignmentRepository.js";
 import { Category, Language, Priority } from "../domain/enums.js";
+import { addToOutbox } from "../db/repositories/outboxRepository.js";
+
+export type AssignReason = EventOf<"ticket.assigned">["data"]["reason"];
 
 export type AssignResult =
   | { kind: "skipped" }
@@ -22,10 +24,9 @@ export type AssignResult =
       previousAssigneeId: number | null;
       priority: Priority;
     };
-
 export function assignTicket(
   ticketId: string,
-  excludeAgentId?: number
+  reason: AssignReason
 ): Promise<AssignResult> {
   return AppDataSource.transaction(async (manager): Promise<AssignResult> => {
     const ticket = await findTriagedTicketForAssignment(manager, ticketId);
@@ -35,12 +36,21 @@ export function assignTicket(
     const chosen = await pickAgent(manager, {
       category: ticket.category,
       language: ticket.language,
-      excludeAgentId: excludeAgentId ?? null
+      excludeAgentId: null
     });
 
     if (!chosen) return { kind: "no_agent" };
 
     await saveAssignment(manager, ticketId, chosen.id);
+    await addToOutbox(
+      manager,
+      ticketAssigned(ticketId, {
+        assigneeId: chosen.id,
+        previousAssigneeId: ticket.assigneeId,
+        priority: ticket.priority,
+        reason
+      })
+    );
     return {
       kind: "assigned",
       agentId: chosen.id,
@@ -48,24 +58,6 @@ export function assignTicket(
       priority: ticket.priority
     };
   });
-}
-
-export async function republishAssigned(ticketId: string): Promise<void> {
-  const ticket = await findAssignedTicket(ticketId);
-  if (!ticket) {
-    console.warn(
-      `assignment: ticket ${ticketId} is not assigned, nothing to republish`
-    );
-    return;
-  }
-  await publish(
-    ticketAssigned(ticketId, {
-      assigneeId: ticket.assigneeId,
-      previousAssigneeId: null,
-      priority: ticket.priority,
-      reason: "triaged"
-    })
-  );
 }
 
 export async function pickAgent(
@@ -120,17 +112,7 @@ export async function assignWaitingTickets(now: Date): Promise<void> {
   const ids = await findWaitingTicketIds(new Date(now.getTime() - 60_000));
   for (const id of ids) {
     try {
-      const result = await assignTicket(id);
-      if (result.kind === "assigned") {
-        await publish(
-          ticketAssigned(id, {
-            assigneeId: result.agentId,
-            previousAssigneeId: result.previousAssigneeId,
-            priority: result.priority,
-            reason: "sweeper"
-          })
-        );
-      }
+      await assignTicket(id, "sweeper");
     } catch (error: unknown) {
       console.error(`sweeper: ticket ${id} failed:`, errorMessage(error));
     }

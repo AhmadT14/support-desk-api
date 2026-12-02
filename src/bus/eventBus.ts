@@ -164,22 +164,6 @@ export async function publishToQueue(
   await publishConfirmed("", queue, payload, messageId);
 }
 
-export function publishInBackground(
-  event: TicketEvent,
-  onConfirmed?: () => Promise<void>
-): void {
-  publish(event)
-    .then(async () => {
-      await onConfirmed?.();
-    })
-    .catch((error: unknown) => {
-      console.error(
-        `Background publish failed for ${event.type} ${event.id}:`,
-        errorMessage(error)
-      );
-    });
-}
-
 const DEFAULT_PREFETCH = 10;
 const inFlight = new Set<Promise<void>>();
 

@@ -1,6 +1,7 @@
-import { errorMessage, publish } from "../bus/eventBus.js";
+import { errorMessage } from "../bus/eventBus.js";
 import { ticketAssigned, ticketSlaBreached } from "../bus/events.js";
 import { AppDataSource } from "../db/config.js";
+import { addToOutbox } from "../db/repositories/outboxRepository.js";
 import {
   findBreachedTicketIds,
   lockBreachableTicket,
@@ -39,7 +40,35 @@ export function breachTicket(
 
     const saved = await saveBreach(manager, ticketId, now, newAssigneeId);
     if (!saved) return { kind: "skipped" };
+    await addToOutbox(
+      manager,
+      ticketSlaBreached(
+        ticketId,
+        {
+          priority: ticket.priority,
+          slaDueAt: ticket.slaDueAt.toISOString(),
+          previousAssigneeId: ticket.assigneeId,
+          newAssigneeId
+        },
+        now
+      )
+    );
 
+    if (newAssigneeId !== null) {
+      await addToOutbox(
+        manager,
+        ticketAssigned(
+          ticketId,
+          {
+            assigneeId: newAssigneeId,
+            previousAssigneeId: ticket.assigneeId,
+            priority: ticket.priority,
+            reason: "sla_breach"
+          },
+          now
+        )
+      );
+    }
     return {
       kind: "breached",
       priority: ticket.priority,
@@ -55,28 +84,7 @@ export async function runSlaCheck(clock: Clock): Promise<void> {
 
   for (const id of ids) {
     try {
-      const result = await breachTicket(id, clock);
-      if (result.kind === "skipped") continue;
-
-      await publish(
-        ticketSlaBreached(id, {
-          priority: result.priority,
-          slaDueAt: result.slaDueAt.toISOString(),
-          previousAssigneeId: result.previousAssigneeId,
-          newAssigneeId: result.newAssigneeId
-        })
-      );
-
-      if (result.newAssigneeId !== null) {
-        await publish(
-          ticketAssigned(id, {
-            assigneeId: result.newAssigneeId,
-            previousAssigneeId: result.previousAssigneeId,
-            priority: result.priority,
-            reason: "sla_breach"
-          })
-        );
-      }
+      await breachTicket(id, clock);
     } catch (error: unknown) {
       console.error(`sla: ticket ${id} failed:`, errorMessage(error));
     }

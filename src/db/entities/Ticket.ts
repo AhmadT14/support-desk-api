@@ -26,9 +26,6 @@ import { User } from "./User.js";
 @Index("IDX_tickets_customer_created", ["customerId", "createdAt"])
 @Index("IDX_tickets_assignee_created", ["assigneeId", "createdAt"])
 @Index("IDX_tickets_status_updated", ["status", "updatedAt"])
-@Index("IDX_tickets_created_unpublished", ["createdAt"], {
-  where: `"createdEventPublishedAt" IS NULL`
-})
 @Index("IDX_tickets_sla_due", ["slaDueAt"], {
   where: `"status" IN ('triaged', 'assigned') AND "slaBreachedAt" IS NULL AND "firstAgentReplyAt" IS NULL`
 })
@@ -93,9 +90,6 @@ export class Ticket {
 
   @UpdateDateColumn({ type: "timestamptz" })
   updatedAt!: Date;
-
-  @Column({ type: "timestamptz", nullable: true })
-  createdEventPublishedAt!: Date | null;
 
   @Column({ type: "timestamptz", nullable: true })
   slaDueAt!: Date | null;

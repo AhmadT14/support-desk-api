@@ -223,35 +223,6 @@ describe("publishToQueue", () => {
   });
 });
 
-describe("publishInBackground", () => {
-  it("runs onConfirmed after RabbitMQ confirms", async () => {
-    connectAndGoUp();
-    const onConfirmed = vi.fn(() => Promise.resolve());
-
-    bus.publishInBackground(event, onConfirmed);
-
-    await vi.waitFor(() => {
-      expect(onConfirmed).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it("logs a failed publish instead of throwing, and skips onConfirmed", async () => {
-    connectAndGoUp();
-    mocks.publishWrapper.publish.mockRejectedValue(new Error("timeout"));
-    const onConfirmed = vi.fn(() => Promise.resolve());
-
-    bus.publishInBackground(event, onConfirmed);
-
-    await vi.waitFor(() => {
-      expect(console.error).toHaveBeenCalledWith(
-        expect.stringContaining("Background publish failed"),
-        expect.any(String)
-      );
-    });
-    expect(onConfirmed).not.toHaveBeenCalled();
-  });
-});
-
 describe("subscribe", () => {
   it("refuses to subscribe before connectRabbitMq is called", async () => {
     await expect(

@@ -11,6 +11,7 @@ import { EventLog } from "./entities/EventLog.js";
 import { DeadLetter } from "./entities/DeadLetter.js";
 import { databaseEnvSchema } from "../config/databaseEnvValidationSchema.js";
 import { parseEnv } from "../config/parseEnv.js";
+import { OutBox } from "./entities/OutBox.js";
 
 const databaseEnv = parseEnv(databaseEnvSchema);
 
@@ -31,7 +32,8 @@ export const AppDataSource = new DataSource({
     AiCall,
     ProcessedEvent,
     EventLog,
-    DeadLetter
+    DeadLetter,
+    OutBox
   ],
   migrations: ["dist/db/migrations/*.js"],
   synchronize: false,

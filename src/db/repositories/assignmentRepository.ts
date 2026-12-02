@@ -4,7 +4,6 @@ import { Ticket } from "../entities/Ticket.js";
 import { User } from "../entities/User.js";
 import { AppDataSource } from "../config.js";
 
-const ticketRepository = AppDataSource.getRepository(Ticket);
 
 export interface TicketForAssignment {
   id: string;
@@ -23,11 +22,6 @@ export interface AgentForAssignment {
 export interface OpenTickets {
   assigneeId: number;
   openTickets: number;
-}
-
-export interface AssignedTicket {
-  assigneeId: number;
-  priority: Priority;
 }
 
 export async function findTriagedTicketForAssignment(
@@ -117,19 +111,6 @@ LIMIT $2`,
     [agentId, limit]
   );
   return rows.map((row) => row.id);
-}
-
-export async function findAssignedTicket(
-  ticketId: string
-): Promise<AssignedTicket | null> {
-  const ticket = await ticketRepository.findOne({
-    select: { id: true, assigneeId: true, priority: true },
-    where: { id: ticketId, status: "assigned" }
-  });
-  if (!ticket || ticket.assigneeId === null || ticket.priority === null) {
-    return null;
-  }
-  return { assigneeId: ticket.assigneeId, priority: ticket.priority };
 }
 
 export async function findWaitingTicketIds(
