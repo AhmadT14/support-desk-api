@@ -122,6 +122,8 @@ The seed refuses to run on a database that already has users. To empty every tab
 npm run seed -- --reset
 ```
 
+**Upgrading a database from Phase 3:** the `AddOutbox` migration drops `createdEventPublishedAt` without sending the `ticket.created` events RabbitMQ never confirmed, so `new` tickets created while it was down stay `new`. Reseed with `npm run seed -- --reset`, or create those tickets again.
+
 ### 5. Start the API
 
 ```bash
