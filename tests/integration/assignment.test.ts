@@ -40,12 +40,14 @@ beforeEach(async () => {
 
 describe("assignTicket", () => {
   it("picks the agent with the ticket's category and language", async () => {
-    const english = await createSkilledAgent("en@example.com", [
-      { category: "billing", language: "en" }
-    ]);
     await createSkilledAgent("ar@example.com", [
       { category: "billing", language: "ar" }
     ]);
+
+    const english = await createSkilledAgent("en@example.com", [
+      { category: "billing", language: "en" }
+    ]);
+
     const ticket = await createTriagedTicket(customer, {
       category: "billing",
       language: "en"
@@ -56,6 +58,21 @@ describe("assignTicket", () => {
     expect(result).toMatchObject({ kind: "assigned", agentId: english.id });
     expect(await assigneeOf(ticket.id)).toBe(english.id);
     expect(await ticketStatus(ticket.id)).toBe("assigned");
+  });
+
+  it("leaves the ticket triaged when nobody speaks its language", async () => {
+    await createSkilledAgent("ar@example.com", [
+      { category: "billing", language: "ar" }
+    ]);
+    const ticket = await createTriagedTicket(customer, {
+      category: "billing",
+      language: "en"
+    });
+
+    expect(await assignTicket(ticket.id, "triaged")).toEqual({
+      kind: "no_agent"
+    });
+    expect(await ticketStatus(ticket.id)).toBe("triaged");
   });
 
   it("leaves the ticket triaged when nobody has the skill", async () => {
