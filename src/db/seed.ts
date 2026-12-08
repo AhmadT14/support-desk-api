@@ -5,12 +5,14 @@ import type {
   Priority,
   TicketStatus
 } from "../domain/enums.js";
+import { ticketCreatedEvent } from "../services/ticketService.js";
 import { AppDataSource } from "./config.js";
 import { AgentSkill } from "./entities/AgentSkill.js";
 import { Ticket } from "./entities/Ticket.js";
 import { TicketMessage } from "./entities/TicketMessage.js";
 import { TriageResult } from "./entities/TriageResult.js";
 import { User } from "./entities/User.js";
+import { addToOutbox } from "./repositories/outboxRepository.js";
 
 const SEED_PASSWORD = "Password123!";
 const AGENT_MAX_OPEN_TICKETS = 5;
@@ -273,6 +275,8 @@ async function seed(reset: boolean): Promise<void> {
           body: seedTicket.body
         })
       );
+
+      await addToOutbox(manager, ticketCreatedEvent(ticket));
 
       if (!assignment || !agent) {
         continue;

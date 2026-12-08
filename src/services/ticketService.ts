@@ -36,7 +36,7 @@ import { ticketCreated, ticketResolved } from "../bus/events.js";
 import type { Ticket } from "../db/entities/Ticket.js";
 import { addToOutbox } from "../db/repositories/outboxRepository.js";
 
-function ticketCreatedEvent(ticket: Ticket) {
+export function ticketCreatedEvent(ticket: Ticket) {
   return ticketCreated(ticket.id, {
     customerId: ticket.customerId,
     source: ticket.source
@@ -78,7 +78,7 @@ export interface DiscordTicketInput {
 export async function createDiscordTicket(
   input: DiscordTicketInput
 ): Promise<TicketResponse> {
-  const { ticket } = await AppDataSource.transaction(async (manager) => {
+  const ticket = await AppDataSource.transaction(async (manager) => {
     const customer = await findOrCreateDiscordCustomer(
       manager,
       input.discordUserId
@@ -92,10 +92,7 @@ export async function createDiscordTicket(
     });
 
     if (!created) {
-      return {
-        ticket: await findTicketBySourceRef(manager, input.interactionId),
-        isNew: false
-      };
+      return findTicketBySourceRef(manager, input.interactionId);
     }
 
     await insertTicketMessage(manager, {
@@ -104,7 +101,7 @@ export async function createDiscordTicket(
       body: input.body
     });
     await addToOutbox(manager, ticketCreatedEvent(created));
-    return { ticket: created, isNew: true };
+    return created;
   });
 
   return ticketResponseSchema.parse(ticket);
