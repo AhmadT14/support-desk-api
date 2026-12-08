@@ -746,7 +746,7 @@ A ticket breaches at most once: `slaBreachedAt` is set either way, so it leaves 
 
 ### Sweeper steps
 
-Runs every minute and does two jobs. Step 1 is built; step 2 is not built yet. It never publishes itself: what it changes goes through the outbox. It doesn't need RabbitMQ.
+Runs every minute and does three jobs. Steps 1 and 3 are built; step 2 is not built yet. It never publishes itself: what it changes goes through the outbox. It doesn't need RabbitMQ.
 
 ```
 1. triaged tickets still waiting that some agent can take now
@@ -768,6 +768,12 @@ Runs every minute and does two jobs. Step 1 is built; step 2 is not built yet. I
    batch was full and at least one ticket was assigned -> run step 1 again at once
 
 2. Discord tokens older than 15 min -> SET discordToken = null
+
+3. outbox rows published more than 7 days ago -> DELETE, 1000 at a time
+   until fewer than 1000 are left to delete. Unpublished rows are never deleted.
+   (the 7 days keep the UNIQUE eventId check working: an event written again
+    within that window is dropped by addToOutbox; after it, it would be sent
+    again and every consumer's processed_events drops the copy)
 ```
 
 ## 6. AI triage
@@ -1208,7 +1214,9 @@ Workers
 
 Outbox relay
   every publish fails at once (known down), relayOutbox publishes nothing and the
-  loop waits 500 ms between tries. Rows stay unpublished, nothing is lost
+  loop backs off: 1 s, 2 s, 4 s, 8 s, then every 10 s, so it logs a few hundred
+  lines an hour instead of thousands. The first run that succeeds goes back to
+  500 ms. Rows stay unpublished, nothing is lost
   workers keep committing their work and acking, because they only write the outbox
 
 SLA watcher, sweeper
@@ -1255,6 +1263,7 @@ outbox relay (worker:outbox, one process)
       UPDATE outbox SET "publishedAt" = now() WHERE id IN (the confirmed ones)
     COMMIT
     a full batch of 100 -> go again at once, otherwise wait 500 ms
+    a publish failed -> wait twice as long as last time, up to 10 s
 ```
 
 - **Never lost:** an event exists exactly when its change was committed. The relay retries until the broker confirms.

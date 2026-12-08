@@ -1,16 +1,23 @@
-import { errorMessage, publish } from "../bus/eventBus.js";
+import { publish } from "../bus/eventBus.js";
 import { AppDataSource } from "../db/config.js";
 import {
   lockUnpublished,
   markPublished
 } from "../db/repositories/outboxRepository.js";
+import { errorMessage } from "../errors/errorMessage.js";
 
 export const OUTBOX_BATCH_SIZE = 100;
 
-export function relayOutbox(): Promise<number> {
+export interface RelayResult {
+  published: number;
+  failed: boolean;
+}
+
+export function relayOutbox(): Promise<RelayResult> {
   return AppDataSource.transaction(async (manager) => {
     const rows = await lockUnpublished(manager, OUTBOX_BATCH_SIZE);
     const published: string[] = [];
+    let failed = false;
 
     for (const row of rows) {
       try {
@@ -21,6 +28,7 @@ export function relayOutbox(): Promise<number> {
           `outbox: publish of ${row.payload.type} ${row.payload.id} failed:`,
           errorMessage(error)
         );
+        failed = true;
         break;
       }
     }
@@ -28,6 +36,6 @@ export function relayOutbox(): Promise<number> {
     if (published.length > 0) {
       await markPublished(manager, published);
     }
-    return published.length;
+    return { published: published.length, failed };
   });
 }

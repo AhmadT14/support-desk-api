@@ -9,7 +9,7 @@ import type { TicketEvent } from "../../bus/events.js";
 
 @Index("IDX_outbox_unpublished", ["id"], { where: `"publishedAt" IS NULL` })
 @Entity("outbox")
-export class OutBox {
+export class Outbox {
   @PrimaryGeneratedColumn("increment", { type: "bigint" })
   id!: string;
 

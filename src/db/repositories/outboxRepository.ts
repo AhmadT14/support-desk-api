@@ -1,7 +1,8 @@
 import type { EntityManager } from "typeorm";
 import type { z } from "zod";
 import { eventSchemas, type TicketEvent } from "../../bus/events.js";
-import { OutBox } from "../entities/OutBox.js";
+import { AppDataSource } from "../config.js";
+import { Outbox } from "../entities/Outbox.js";
 
 export async function addToOutbox(
   manager: EntityManager,
@@ -13,7 +14,7 @@ export async function addToOutbox(
   await manager
     .createQueryBuilder()
     .insert()
-    .into(OutBox)
+    .into(Outbox)
     .values({ eventId: event.id, type: event.type, payload: event })
     .orIgnore()
     .execute();
@@ -22,13 +23,13 @@ export async function addToOutbox(
 export async function lockUnpublished(
   manager: EntityManager,
   limit = 100
-): Promise<Pick<OutBox, "id" | "payload">[]> {
-  return manager.query<Pick<OutBox, "id" | "payload">[]>(
+): Promise<Pick<Outbox, "id" | "payload">[]> {
+  return manager.query<Pick<Outbox, "id" | "payload">[]>(
     `SELECT id, payload FROM outbox
      WHERE "publishedAt" IS NULL
      ORDER BY id
      LIMIT $1
-     FOR UPDATE SKIP LOCKED`,
+     FOR UPDATE`,
     [limit]
   );
 }
@@ -39,10 +40,23 @@ export async function markPublished(
 ): Promise<void> {
   await manager
     .createQueryBuilder()
-    .update(OutBox)
+    .update(Outbox)
     .set({ publishedAt: () => "now()" })
     .whereInIds(ids)
     .execute();
+}
 
-  return;
+export async function deletePublishedBefore(
+  before: Date,
+  limit: number
+): Promise<number> {
+  const result = await AppDataSource.createQueryBuilder()
+    .delete()
+    .from(Outbox)
+    .where(
+      `id IN (SELECT id FROM outbox WHERE "publishedAt" < :before LIMIT :limit)`,
+      { before, limit }
+    )
+    .execute();
+  return result.affected ?? 0;
 }

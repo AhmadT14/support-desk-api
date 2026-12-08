@@ -1,39 +1,21 @@
-import {
-  closeRabbitMq,
-  connectRabbitMq,
-  errorMessage
-} from "../bus/eventBus.js";
 import { AppDataSource } from "../db/config.js";
-import { setTimeout } from "node:timers/promises";
 import { onShutdown } from "../shutdown.js";
+import { runEvery } from "./runEvery.js";
 import { assignWaitingTickets } from "../services/assignmentService.js";
+import { deleteOldPublishedOutbox } from "../services/outboxCleanupService.js";
 
 const INTERVAL_MS = 60 * 1000;
 const stopping = new AbortController();
 
 await AppDataSource.initialize();
-connectRabbitMq();
 
-async function run(): Promise<void> {
-  while (!stopping.signal.aborted) {
-    try {
-      await assignWaitingTickets(new Date());
-    } catch (error: unknown) {
-      console.error(`sweeper: waiting tickets failed:`, errorMessage(error));
-    }
-    try {
-      await setTimeout(INTERVAL_MS, undefined, { signal: stopping.signal });
-    } catch {
-      return;
-    }
-  }
-}
-
-const running = run();
-
+const running = runEvery("sweeper", INTERVAL_MS, stopping.signal, async () => {
+  const now = new Date();
+  await assignWaitingTickets(now);
+  await deleteOldPublishedOutbox(now);
+});
 onShutdown("sweeper", async () => {
   stopping.abort();
   await running;
-  await closeRabbitMq();
   await AppDataSource.destroy();
 });

@@ -147,16 +147,16 @@ npm run worker:event-log
 npm run worker:dead-letters
 ```
 
-| Worker         | Queue          | What it does                                                                                                              |
-| -------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `triage`       | `triage.q`     | Triages each `ticket.created` (LLM, or rules as the fallback), saves the result and writes `ticket.triaged` to the outbox |
-| `sweeper`      | none           | Every minute, gives waiting `triaged` tickets to agents with a free slot                                                  |
-| `dead-letters` | `support.dead` | Saves every message that failed 6 times (or was invalid) to `dead_letters`                                                |
-| `outbox`       | none           | Publishes the events saved in the `outbox` table, in order                                                                |
-| `assign`       | `assignment.q` | Gives each triaged ticket to a free agent, and gives waiting tickets to an agent who frees up                             |
-| `sla`          | none           | Every 30 s, marks overdue tickets as breached and reassigns them                                                          |
-| `notifier`     | `notifier.q`   | Posts staff alerts to `DISCORD_ALERTS_WEBHOOK_URL`, and the "An agent is on it." follow-up to Discord customers           |
-| `event-log`    | `eventlog.q`   | Saves every event to `event_log`, then signals the API instances so the live stream sends it                              |
+| Worker         | Queue          | What it does                                                                                                                |
+| -------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `triage`       | `triage.q`     | Triages each `ticket.created` (LLM, or rules as the fallback), saves the result and writes `ticket.triaged` to the outbox   |
+| `sweeper`      | none           | Every minute, gives waiting `triaged` tickets to agents with a free slot, and deletes outbox rows published over 7 days ago |
+| `dead-letters` | `support.dead` | Saves every message that failed 6 times (or was invalid) to `dead_letters`                                                  |
+| `outbox`       | none           | Publishes the events saved in the `outbox` table, in order                                                                  |
+| `assign`       | `assignment.q` | Gives each triaged ticket to a free agent, and gives waiting tickets to an agent who frees up                               |
+| `sla`          | none           | Every 30 s, marks overdue tickets as breached and reassigns them                                                            |
+| `notifier`     | `notifier.q`   | Posts staff alerts to `DISCORD_ALERTS_WEBHOOK_URL`, and the "An agent is on it." follow-up to Discord customers             |
+| `event-log`    | `eventlog.q`   | Saves every event to `event_log`, then signals the API instances so the live stream sends it                                |
 
 The API and the workers can start in any order. Each one that uses RabbitMQ declares the whole topology when it connects, and reconnects by itself when RabbitMQ comes back. The `sla` watcher and the `sweeper` only write to the database (their events go through the outbox), so they don't connect to RabbitMQ and keep running while it is down. Ctrl+C (or `SIGTERM`) stops taking new messages, finishes the current ones, then closes.
 
