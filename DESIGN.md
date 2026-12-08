@@ -75,7 +75,8 @@ Ticket {
   slaBreachedAt: timestamp or null
 }
 index (customerId, createdAt)                  // customer: own tickets, newest first
-index (assigneeId, status)                          // agent: assigned tickets, open-ticket count
+index (assigneeId, createdAt)                       // agent: assigned tickets, newest first
+index (createdAt, id)                               // staff list: newest first, id breaks ties
 index (status, priority DESC, createdAt)            // waiting queue: oldest urgent first
 index (status, updatedAt)                           // sweeper: waiting triaged tickets
 partial index (slaDueAt)
@@ -327,9 +328,11 @@ Strict when publishing, loose when consuming:
 
 ### Catalog
 
+Publisher = who writes the event to the outbox, in the same transaction as the change. The outbox relay sends all of them.
+
 | Type                  | Publisher                         | Consumers                  |
 | --------------------- | --------------------------------- | -------------------------- |
-| `ticket.created`      | API (`POST /tickets`, Discord), Sweeper | Triage, Notifier, Event log     |
+| `ticket.created`      | API (`POST /tickets`, Discord), Seed | Triage, Notifier, Event log     |
 | `ticket.triaged`      | Triage worker                     | Assignment, Notifier, Event log |
 | `ticket.assigned`     | Assignment worker, SLA watcher, Sweeper | Notifier, Event log       |
 | `ticket.resolved`     | API (`PATCH /tickets/:id/status`) | Assignment, Notifier, Event log |
@@ -406,7 +409,7 @@ Each of these happens at most once per ticket:
 - Created, triaged, resolved and breached happen once each, because there is no way back in the status table.
 - A ticket is assigned at most twice: once normally, and once more if it breaches. The SLA watcher never picks the current agent, so the two `assigneeId`s are different.
 
-So any copy of an event, whoever publishes it, has the same id. Examples: the API and the sweeper both publish `ticket.created`, or a worker publishes again after a crash before its ack. Every consumer's `processed_events` drops the copy, and the notifier never sends the same alert twice.
+So any copy of an event, whoever publishes it, has the same id. Examples: the outbox relay publishes a row again after a crash before it marked it published, or a worker publishes again after a crash before its ack. Every consumer's `processed_events` drops the copy, and the notifier never sends the same alert twice.
 
 ## 4. RabbitMQ topology
 
@@ -683,19 +686,20 @@ The service above assigns one known ticket. The worker decides which ticket to p
      no agent        -> stop. Every agent with this skill is full, and the freed
                         agent is one of them, so the slot is already used
 
-3. if a ticket was assigned: publish ticket.assigned (reason = agent_freed), ack
+3. if a ticket was assigned: ticket.assigned (reason = agent_freed) was written to the
+   outbox in the same transaction as the assignment. Ack
 ```
 
-- **No `processed_events` in the Assignment worker.** The re-check of `status = 'triaged'` under the ticket lock already makes a duplicate harmless: the second copy finds the ticket taken and gets "already taken". For `ticket.triaged`, "already taken" publishes `ticket.assigned` again with the current assignee, so a crash between the commit and the publish loses nothing. The event id is the same (`ticketId + assigneeId`), so consumers drop the copy.
+- **No `processed_events` in the Assignment worker.** The re-check of `status = 'triaged'` under the ticket lock already makes a duplicate harmless: the second copy finds the ticket taken and gets "already taken", so a redelivered `ticket.triaged` is skipped. Nothing is lost: the `ticket.assigned` was saved in the outbox with the assignment.
 
 - **The freed agent only selects the candidates.** The service locks and counts every agent with that skill, so it may give the ticket to a different, less-loaded agent. That is fine: the ticket still gets the best agent, and the freed slot stays free for the next event.
-- **One event fills one slot.** A resolve frees exactly one slot, so the handler assigns at most one ticket and does not loop while capacity is left. Any other free capacity is used by the sweeper, which goes through the whole waiting queue every minute.
+- **One event fills one slot.** A resolve frees exactly one slot, so the handler assigns at most one ticket and does not loop while capacity is left. Any other free capacity is used by the sweeper, which every minute goes through the waiting tickets that have a free agent with the right skill, in batches of 100 until a batch is not full.
 - **The limit of 5** only covers races. Two resolves at the same moment read the same first candidate, one wins, and the other moves to the next ticket. If all 5 were taken, the handler acks and the sweeper picks up the rest.
 - **No candidates** (nothing is waiting for this agent's skills): ack, nothing to do.
 
 ### SLA watcher steps
 
-Runs every 30 s. Each breached ticket gets its own transaction.
+Runs every 30 s. Each breached ticket gets its own transaction. It only writes to the outbox, so it doesn't connect to RabbitMQ: a broker outage or a topology mismatch never stops breach detection. Step 1 takes 100 tickets at a time; if the batch was full and at least one ticket was breached, it runs again at once, so a backlog after an outage is cleared in one run. A full batch where nothing was breached (every ticket failed) waits for the next run instead of looping.
 
 ```
 1. find breached tickets (uses the partial index)
@@ -728,12 +732,12 @@ Runs every 30 s. Each breached ticket gets its own transaction.
        UPDATE ticket SET slaBreachedAt = now(), updatedAt = now()
        status and assigneeId stay as they are:
          triaged  stays triaged, still in the waiting queue, so the next
-                  ticket.resolved or the sweeper (step 2) assigns it
+                  ticket.resolved or the sweeper (step 1) assigns it
          assigned stays with the current agent (better than nobody)
-   COMMIT
 
-3. publish ticket.sla_breached (newAssigneeId = agent or null)
-   if an agent was found, also publish ticket.assigned (reason = sla_breach)
+     write ticket.sla_breached to the outbox (newAssigneeId = agent or null)
+     if an agent was found, also write ticket.assigned (reason = sla_breach)
+   COMMIT
 ```
 
 A ticket breaches at most once: `slaBreachedAt` is set either way, so it leaves the partial index and the watcher never picks it again, even if no agent was found.
@@ -742,14 +746,18 @@ A ticket breaches at most once: `slaBreachedAt` is set either way, so it leaves 
 
 ### Sweeper steps
 
-Runs every minute and does two jobs. Step 1 is built; step 2 is not yet (Phase 5). It never publishes itself: what it changes goes through the outbox. It doesn't need RabbitMQ.
+Runs every minute and does two jobs. Step 1 is built; step 2 is not built yet. It never publishes itself: what it changes goes through the outbox. It doesn't need RabbitMQ.
 
 ```
-1. triaged tickets still waiting for an agent
+1. triaged tickets still waiting that some agent can take now
      WHERE status = 'triaged' AND updatedAt < now() - 1 min
+       AND EXISTS an agent with a skill for (category, language)
+                  and open tickets < maxOpenTickets
      ORDER BY priority DESC, createdAt                   (oldest urgent first)
      LIMIT 100
    (the 1 min gives the Assignment worker time to handle ticket.triaged first)
+   (without the EXISTS, 100 tickets nobody can take would fill every batch, and
+    the tickets behind them would never be tried, even with a free agent)
    for each ticket, call the same assignment service the Assignment worker uses:
      BEGIN, lock the ticket and re-check status = 'triaged',
      lock candidate agents, pick one, update ticket + lastAssignedAt, COMMIT
@@ -757,6 +765,7 @@ Runs every minute and does two jobs. Step 1 is built; step 2 is not yet (Phase 5
      no agent     -> nothing changes, try again next minute
    unlike the ticket.resolved handler, a "no agent" doesn't stop the loop: the tickets
    need different skills, so a full group says nothing about the next ticket
+   batch was full and at least one ticket was assigned -> run step 1 again at once
 
 2. Discord tokens older than 15 min -> SET discordToken = null
 ```
@@ -798,8 +807,8 @@ const Triage = z.strictObject({
 ```
 1. load ticket + first message
    ticket not found -> log, ack
-   status is no longer "new" -> already triaged, re-publish ticket.triaged
-     from the saved TriageResult, ack (covers a crash after commit, before publish)
+   status is no longer "new" -> already triaged, ack (its ticket.triaged was
+     saved in the outbox with the triage, so nothing is lost)
 2. (masking happens inside the classifiers, see Masking below)
 3. classify (LLM with fallback), one AiCall row per attempt
 4. BEGIN
@@ -807,8 +816,9 @@ const Triage = z.strictObject({
      insert TriageResult ON CONFLICT (ticketId) DO NOTHING
      UPDATE ticket SET category, priority, slaDueAt = createdAt + SLA(priority),
        status = 'triaged', updatedAt = now() WHERE id = $1 AND status = 'new'
+     write ticket.triaged to the outbox
    COMMIT
-5. publish ticket.triaged, ack
+5. ack
 ```
 
 SLA (time to first agent reply, from `createdAt`): urgent 1 h, high 4 h, normal 24 h, low 72 h.
@@ -1153,7 +1163,7 @@ SLA watcher
                              sees slaBreachedAt already set and rolls back (§5 SLA watcher steps)
 
 Outbox relay
-  steps: BEGIN, lock unpublished rows in id order (FOR UPDATE SKIP LOCKED),
+  steps: BEGIN, lock unpublished rows in id order (FOR UPDATE; a second relay waits),
          publish each and wait for the confirm, SET publishedAt, COMMIT
   publish fails              stop at that row (break), mark the ones before it, the rest
                              wait for the next loop. Order is kept
@@ -1239,7 +1249,7 @@ outbox relay (worker:outbox, one process)
   loop
     BEGIN
       SELECT id, payload FROM outbox WHERE "publishedAt" IS NULL
-        ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED       (partial index)
+        ORDER BY id LIMIT 100 FOR UPDATE                   (partial index)
       for each row in order: publish, wait for the confirm
         a publish fails -> stop, the later rows wait (keeps the order)
       UPDATE outbox SET "publishedAt" = now() WHERE id IN (the confirmed ones)

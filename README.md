@@ -4,33 +4,43 @@ A support desk API. Customers open tickets through the REST API or with a `/tick
 
 Built with Node.js, TypeScript (strict), Express 5, PostgreSQL, TypeORM and Zod. The design (schema, endpoints, events, RabbitMQ topology) is in [DESIGN.md](DESIGN.md).
 
-## Status
+## What it does
 
-Phase 1 (setup and ticket intake) is built:
+**Tickets**
 
 - login with JWT, and role checks for `customer`, `agent` and `admin`
 - the ticket endpoints: create, get, list, add a message, change status
 - the Discord `/ticket` command, with signature checks and duplicate protection
 - migrations and a seed script
 
-Phase 2 (the event bus) is built:
+**Events**
 
+- every event (`ticket.created`, `ticket.triaged`, `ticket.assigned`, `ticket.resolved`, `ticket.sla_breached`) is written to the `outbox` table in the same transaction as the change, and the outbox relay publishes it to RabbitMQ. No event is lost if RabbitMQ is down or a process crashes after the commit
 - the RabbitMQ topology: durable quorum queues, persistent messages, publisher confirms, manual acks, prefetch, and a dead-letter queue after 6 failed tries (the first + 5 retries)
-- the API publishes `ticket.created` and `ticket.resolved` after each commit
 - idempotent consumers (`processed_events`), so a redelivered event is handled once
-- the triage worker, which handles each `ticket.created` once
-- the republish step of the sweeper, which sends a `ticket.created` again if RabbitMQ never confirmed it
 - the dead-letter worker and the admin endpoints to list and replay dead letters
 - automatic reconnects, and graceful shutdown on `SIGTERM` / Ctrl+C
 
-Phase 3 (AI triage) is built:
+**AI triage**
 
-- the triage worker sets category, priority, language, sentiment and a summary for every new ticket, saves a `triage_results` row, sets `slaDueAt` and publishes `ticket.triaged`
+- the triage worker sets category, priority, language, sentiment and a summary for every new ticket, saves a `triage_results` row, sets `slaDueAt` and writes `ticket.triaged` to the outbox
 - the LLM path (Gemini, model from `LLM_MODEL`): personal data masked before the call, the ticket sent inside a random tag, the output checked with Zod, one retry with the error, a 10 s timeout and a circuit breaker
 - a keyword rules fallback in Arabic and English, used when `LLM_API_KEY` is missing, the call fails, or the output is still invalid after the retry
 - every LLM call logged to `ai_calls` with its tokens and cost, and `GET /admin/ai/usage` to read them
 
-Not built yet: the assignment, notifier, SLA watcher and event-log workers, the rest of the sweeper (assigning waiting tickets and clearing expired Discord tokens), signup, and the live dashboard. Until the assignment worker exists, new tickets stay `new` with no agent. The seed adds a few assigned and resolved tickets so the agent endpoints can still be tried.
+**Assignment and SLA**
+
+- the assignment worker gives each triaged ticket to a free agent with the matching skill and language
+- the sweeper gives waiting tickets to agents with a free slot, every minute
+- the SLA watcher marks overdue tickets as breached once and reassigns them
+
+**Alerts and live stream**
+
+- the notifier posts staff alerts to Discord (urgent tickets, missed SLAs, urgent assignments) and tells Discord customers "An agent is on it."
+- the event-log worker saves every event to `event_log`
+- `GET /events/stream`, a Server-Sent Events stream for agents and admins, and a small dashboard at `/dashboard.html`
+
+Not built yet: clearing expired Discord tokens in the sweeper, and signup.
 
 ## Requirements
 
@@ -57,16 +67,17 @@ cp .env.example .env
 
 Then fill it in:
 
-| Variable                     | What to put                                                                                                                                                                                            |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `DB_*`                       | Keep the defaults, or change them. Docker Compose creates the database with these values.                                                                                                              |
-| `RABBITMQ_*`                 | Keep the defaults. Docker Compose creates the RabbitMQ user with these values. The API and the workers connect with them.                                                                              |
-| `JWT_SECRET`                 | A random string of at least 32 characters. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`                                                                |
-| `JWT_EXPIRES_IN`             | How long a login lasts, for example `1h`.                                                                                                                                                              |
-| `DISCORD_APP_ID`             | Developer Portal → your app → General Information → Application ID                                                                                                                                     |
-| `DISCORD_PUBLIC_KEY`         | Developer Portal → your app → General Information → Public Key                                                                                                                                         |
-| `DISCORD_BOT_TOKEN`          | Developer Portal → your app → Bot → Reset Token                                                                                                                                                        |
-| `DISCORD_ALERTS_WEBHOOK_URL` | A channel webhook URL (Discord channel → Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL). Optional for now: staff alerts aren't sent yet. Leave it empty, or set a valid URL. |
+| Variable                     | What to put                                                                                                                                                                                       |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DB_*`                       | Keep the defaults, or change them. Docker Compose creates the database with these values.                                                                                                         |
+| `RABBITMQ_*`                 | Keep the defaults. Docker Compose creates the RabbitMQ user with these values. The API and the workers connect with them.                                                                         |
+| `JWT_SECRET`                 | A random string of at least 32 characters. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`                                                           |
+| `JWT_EXPIRES_IN`             | How long a login lasts, for example `1h`.                                                                                                                                                         |
+| `DISCORD_APP_ID`             | Developer Portal → your app → General Information → Application ID                                                                                                                                |
+| `DISCORD_PUBLIC_KEY`         | Developer Portal → your app → General Information → Public Key                                                                                                                                    |
+| `DISCORD_BOT_TOKEN`          | Developer Portal → your app → Bot → Reset Token                                                                                                                                                   |
+| `DISCORD_ALERTS_WEBHOOK_URL` | A channel webhook URL (Discord channel → Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL). The notifier posts staff alerts there. Leave it empty to send no staff alerts. |
+| `PUBLIC_BASE_URL`            | The address of the API, used for the ticket links in alerts. Default `http://localhost:3000`.                                                                                                     |
 
 The app checks every variable when it starts. If one is missing or wrong, it prints which one and exits.
 
@@ -126,20 +137,32 @@ To run the API in Docker instead, use `docker compose up --build`. The `backend`
 Each worker is its own process. Run each one in its own terminal:
 
 ```bash
+npm run worker:outbox
 npm run worker:triage
+npm run worker:assign
+npm run worker:sla
 npm run worker:sweeper
+npm run worker:notifier
+npm run worker:event-log
 npm run worker:dead-letters
 ```
 
-| Worker         | Queue          | What it does                                                                                                                                      |
-| -------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `triage`       | `triage.q`     | Triages each `ticket.created` (LLM, or rules as the fallback), saves the result and publishes `ticket.triaged`                                    |
-| `sweeper`      | none           | Every minute, republishes `ticket.created` for `new` tickets older than 5 minutes that RabbitMQ never confirmed (oldest first, up to 100 per run) |
-| `dead-letters` | `support.dead` | Saves every message that failed 6 times (or was invalid) to `dead_letters`                                                                        |
+| Worker         | Queue          | What it does                                                                                                              |
+| -------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `triage`       | `triage.q`     | Triages each `ticket.created` (LLM, or rules as the fallback), saves the result and writes `ticket.triaged` to the outbox |
+| `sweeper`      | none           | Every minute, gives waiting `triaged` tickets to agents with a free slot                                                  |
+| `dead-letters` | `support.dead` | Saves every message that failed 6 times (or was invalid) to `dead_letters`                                                |
+| `outbox`       | none           | Publishes the events saved in the `outbox` table, in order                                                                |
+| `assign`       | `assignment.q` | Gives each triaged ticket to a free agent, and gives waiting tickets to an agent who frees up                             |
+| `sla`          | none           | Every 30 s, marks overdue tickets as breached and reassigns them                                                          |
+| `notifier`     | `notifier.q`   | Posts staff alerts to `DISCORD_ALERTS_WEBHOOK_URL`, and the "An agent is on it." follow-up to Discord customers           |
+| `event-log`    | `eventlog.q`   | Saves every event to `event_log`, then signals the API instances so the live stream sends it                              |
 
-The API and the workers can start in any order. Each one declares the whole RabbitMQ topology when it connects. If RabbitMQ goes down, they reconnect by themselves when it comes back. Ctrl+C (or `SIGTERM`) stops taking new messages, finishes the current ones, then closes.
+The API and the workers can start in any order. Each one that uses RabbitMQ declares the whole topology when it connects, and reconnects by itself when RabbitMQ comes back. The `sla` watcher and the `sweeper` only write to the database (their events go through the outbox), so they don't connect to RabbitMQ and keep running while it is down. Ctrl+C (or `SIGTERM`) stops taking new messages, finishes the current ones, then closes.
 
-Keep the sweeper running. A ticket created while RabbitMQ is down is saved, but its `ticket.created` is only sent again by the sweeper. Without it, that ticket is never triaged.
+**Running two of a worker.** Start the same command in two terminals, for example `npm run worker:assign` twice and `npm run worker:sla` twice. Two assignment workers share `assignment.q`, so RabbitMQ gives each message to only one of them, and the ticket and agent row locks stop them from overfilling an agent. Two SLA watchers both scan every 30 s; the ticket row lock and the `slaBreachedAt IS NULL` check make sure each ticket is breached only once. Two outbox relays are safe too: the second waits on the row locks of the first, so events still go out in order and each one once. It takes over if the first stops.
+
+Keep the outbox relay running. Every event is saved in the `outbox` table first, in the same transaction as the change. A ticket created while RabbitMQ is down is still saved with its `ticket.created`, and the relay publishes it when RabbitMQ is back. Without the relay, no event is published.
 
 **If your broker was created before `support.dead` had `x-delivery-limit: -1`**, delete that queue once. RabbitMQ can't change the arguments of an existing queue, so the API and the workers would fail with `PRECONDITION_FAILED`. Stop the API and all workers, and check that `support.dead` shows 0 messages:
 
@@ -165,15 +188,15 @@ To make each message slow, so you can restart RabbitMQ or kill the worker in the
 TRIAGE_DELAY_MS=2000 npm run worker:triage
 ```
 
-### Recovery checks (Phase 2 "Done when")
+### Recovery checks
 
-These were run against the real broker and database (RabbitMQ 4.3.7, PostgreSQL in Docker), with the API, the triage worker (rules only, `LLM_API_KEY` empty), the sweeper and the dead-letter worker running. "Handled once" is checked with `processed_events`: each `ticket.created` adds exactly one `triage` row.
+These were run against the real broker and database (RabbitMQ 4.3.7, PostgreSQL in Docker), with the API, the triage worker (rules only, `LLM_API_KEY` empty), the sweeper and the dead-letter worker running. The "Tickets created while RabbitMQ is down" check was run again after the outbox was added, with the API, the outbox relay and the triage worker running. "Handled once" is checked with `processed_events`: each `ticket.created` adds exactly one `triage` row.
 
 | Check                                  | Steps                                                                                                         | Result                                                                                                                                                                                                                                                                                                                              |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Worker stopped                         | Stop the triage worker, create 20 tickets, start it                                                           | `triage.q` held 20 ready messages while it was stopped. After the start: 20 tickets `triaged`, 20 `triage_results` rows, `processed_events` +20                                                                                                                                                                                     |
 | RabbitMQ restarted mid-run             | `TRIAGE_DELAY_MS=3000`, create 20 tickets, `docker restart support-desk-rabbitmq` while they're being handled | The worker logged `could not ack/reject, the channel is gone` for the 10 in flight, reconnected, and got them again. 20 `triaged`, `processed_events` +20                                                                                                                                                                           |
-| Tickets created while RabbitMQ is down | `docker stop support-desk-rabbitmq`, create 5 tickets, start RabbitMQ again                                   | All 5 got `201` and the API logged `Background publish failed`. They stayed `new` with `createdEventPublishedAt` null until the sweeper picked them up about 6 minutes after they were created. Then all 5 were `triaged`                                                                                                           |
+| Tickets created while RabbitMQ is down | `docker stop support-desk-rabbitmq`, create 5 tickets, start RabbitMQ again                                   | All 5 got `201` in under 30 ms and stayed `new`, with their 5 `ticket.created` rows unpublished in `outbox`. The relay logged `RabbitMQ is not available` and kept retrying. About 15 s after RabbitMQ started (most of it RabbitMQ booting), all 5 rows were published and all 5 tickets were `triaged`, `processed_events` +5     |
 | Worker killed mid-message              | `TRIAGE_DELAY_MS=5000`, create 10 tickets, kill the worker with `taskkill /F` (the Windows `kill -9`)         | All 10 went back to ready in `triage.q`. After a restart: 10 `triaged`, `processed_events` +10                                                                                                                                                                                                                                      |
 | A message that always fails            | Start the dead-letter worker and the triage worker with `TRIAGE_FAIL=1`, create 1 ticket                      | The worker logged 6 tries. 63 s after the ticket was created, `dead_letters` had it with `queue = triage.q`, `reason = delivery_limit`, `count = 1`. Restarted the worker without `TRIAGE_FAIL`, then `POST /admin/dead-letters/:id/replay` gave `200` and the ticket became `triaged`. A second replay gave `409 ALREADY_REPLAYED` |
 
@@ -249,7 +272,7 @@ curl -X POST "$BASE/auth/login" \
   -d '{"email":"customer1@example.com","password":"Password123!"}'
 ```
 
-`200 { "token": "eyJ..." }`. A wrong email or password gives `401` with the same message either way, so the response doesn't reveal which emails have accounts.
+`200 { "token": "eyJ..." }`. It also sets the same token in an `access_token` cookie (HttpOnly, `Path=/events/stream`), which only the live stream reads. A wrong email or password gives `401` with the same message either way, so the response doesn't reveal which emails have accounts.
 
 ### `GET /health`
 
@@ -414,6 +437,10 @@ curl "$BASE/admin/ai/usage?from=2026-11-01&to=2026-11-30" \
 
 `calls` counts every LLM request, retries included, and `totalCostMicroUsd` is their cost in millionths of a dollar (14800 = $0.0148). `triaged` counts the triaged tickets, and `fallbackRate` is the share of them that the rules triaged. It is `null` when nothing was triaged in the range.
 
+### `GET /events/stream`
+
+Agent or admin, with the `access_token` cookie from login (not `Authorization`: `EventSource` can't send headers). A Server-Sent Events stream. Each event has `id:` (its `event_log` id), `event:` (its type) and `data:` (the event as JSON). Agents get every `ticket.created` and the events of their own tickets, including the one that takes a ticket away from them. Admins get everything. Send `Last-Event-ID` to resume after that id; the browser does this by itself when it reconnects. Errors: `400` (`Last-Event-ID` isn't a whole number), `401`, `403`.
+
 ### Errors
 
 Every error has the same shape:
@@ -452,6 +479,18 @@ A ticket is written by the customer, so it can contain text such as "ignore your
 - So the worst a successful injection can do is choose a wrong value from the list, for example `urgent` instead of `low`, or write a misleading summary. It can't invent a new category, assign the ticket to someone, see another customer's tickets, or reach anything outside the triage result. A wrong priority only changes the SLA timer and the queue order, and an agent can see the real ticket text. The summary is also masked again before it is saved, in case the model rebuilt an email address or a phone number.
 
 The tests in `tests/unit/triage/injection.test.ts` send injection attempts in Arabic and English and check that the ticket can't escape its tag, and that an answer outside the enums falls back to the rules.
+
+## Alerts and live stream
+
+**Staff alerts.** The notifier posts to `DISCORD_ALERTS_WEBHOOK_URL` for urgent triaged tickets, missed SLAs, and urgent assignments (it mentions the agent). It only sends the AI summary, never the customer's text. On `429` it waits `retry_after` and tries again. If Discord is down, the message is requeued and retried until Discord is back. A message Discord rejects (4xx) is dead-lettered.
+
+**Customer follow-up.** When a Discord ticket is assigned, the customer gets "An agent is on it." in their `/ticket` conversation. The interaction token lasts 15 minutes, so after that the follow-up is skipped and the reason is logged.
+
+**Dashboard.** Open http://localhost:3000/dashboard.html and log in as an agent or admin. Use localhost, not the tunnel: Cloudflare quick tunnels don't support SSE.
+
+**Why the live queue may lose messages.** Each API instance binds its own temporary queue (exclusive, auto-delete) to `support.live`. While an instance is down its queue doesn't exist, and that's fine: the queue only carries "something new" signals, and the events themselves are in `event_log`. When the browser reconnects it sends `Last-Event-ID`, and the API sends what it missed from `event_log`. A lost signal is also picked up by the check every 15 s.
+
+**SSE vs WebSockets.** Events only go one way, server → browser, so SSE is enough: plain HTTP, it reconnects by itself, and it resumes with `Last-Event-ID`. WebSockets fit when the browser also sends a steady flow of messages back, as in chat, live editing or games.
 
 ## Tests
 
@@ -544,7 +583,12 @@ Each failure above has a fix in Phase 2:
 | `npm run seed`                                           | Fill an empty database with test data (`-- --reset` empties it first) |
 | `npm run discord:register`                               | Register the `/ticket` command with Discord                           |
 | `npm run worker:triage`                                  | Build, then start the triage worker                                   |
-| `npm run worker:sweeper`                                 | Build, then start the sweeper (republish step only)                   |
+| `npm run worker:sweeper`                                 | Build, then start the sweeper (assigns waiting tickets)               |
+| `npm run worker:assign`                                  | Build, then start the assignment worker                               |
+| `npm run worker:sla`                                     | Build, then start the SLA watcher                                     |
+| `npm run worker:outbox`                                  | Build, then start the outbox relay                                    |
+| `npm run worker:notifier`                                | Build, then start the notifier                                        |
+| `npm run worker:event-log`                               | Build, then start the event-log worker                                |
 | `npm run worker:dead-letters`                            | Build, then start the dead-letter worker                              |
 | `npm run try:llm`                                        | Send one test ticket to the real LLM and print it (saves nothing)     |
 | `npm run test:unit`                                      | Run the unit tests                                                    |
