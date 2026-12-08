@@ -1,0 +1,33 @@
+<!doctype html>
+<form id="login">
+  <input id="email" placeholder="email" />
+  <input id="password" type="password" placeholder="password" />
+  <button>Log in</button>
+</form>
+<ul id="events"></ul>
+
+<script>
+  login.onsubmit = async (e) => {
+    e.preventDefault();
+    await fetch("/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: email.value, password: password.value })
+    });
+
+    const source = new EventSource("/events/stream");
+    for (const type of [
+      "ticket.created",
+      "ticket.triaged",
+      "ticket.assigned",
+      "ticket.resolved",
+      "ticket.sla_breached"
+    ]) {
+      source.addEventListener(type, (event) => {
+        const li = document.createElement("li");
+        li.textContent = `${event.lastEventId} ${type} ${event.data}`;
+        events.prepend(li);
+      });
+    }
+  };
+</script>

@@ -23,7 +23,8 @@ export const QUEUES = {
   eventlog: {
     name: "eventlog.q",
     events: TICKET_EVENT_TYPES,
-    singleActiveConsumer: true
+    singleActiveConsumer: true,
+    prefetch: 1
   }
 } as const satisfies Record<string, WorkQueue>;
 
