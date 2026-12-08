@@ -5,18 +5,22 @@ import { Ticket } from "../../src/db/entities/Ticket.js";
 import { User } from "../../src/db/entities/User.js";
 import { findWaitingTicketsForAgent } from "../../src/db/repositories/assignmentRepository.js";
 import {
+  AssignResult,
+  assignNextWaitingTicket,
   assignTicket,
   assignWaitingTickets
 } from "../../src/services/assignmentService.js";
 import {
   createCustomer,
   createSkilledAgent,
+  createTicket,
   createTriagedTicket,
   fillAgent,
   setCreatedAgo,
-  ticketStatus
+  ticketStatus,
+  waitForLockWaiters
 } from "./helpers.js";
-import { OutBox } from "../../src/db/entities/OutBox.js";
+import { Outbox } from "../../src/db/entities/Outbox.js";
 
 let customer: User;
 
@@ -171,10 +175,18 @@ describe("assignTicket", () => {
     const first = await createTriagedTicket(customer);
     const second = await createTriagedTicket(customer);
 
-    const results = await Promise.all([
-      assignTicket(first.id, "triaged"),
-      assignTicket(second.id, "triaged")
-    ]);
+    let running!: Promise<AssignResult[]>;
+    await AppDataSource.transaction(async (manager) => {
+      await manager.query(`SELECT id FROM users WHERE id = $1 FOR UPDATE`, [
+        agent.id
+      ]);
+      running = Promise.all([
+        assignTicket(first.id, "triaged"),
+        assignTicket(second.id, "triaged")
+      ]);
+      await waitForLockWaiters(2);
+    });
+    const results = await running;
 
     expect(results.map((result) => result.kind).sort()).toEqual([
       "assigned",
@@ -215,6 +227,63 @@ describe("waiting queue", () => {
     expect(ids).toEqual([oldUrgent.id, newUrgent.id, oldNormal.id]);
   });
 
+  it("a freed agent gets the oldest urgent waiting ticket with reason agent_freed", async () => {
+    const agent = await createSkilledAgent("freed@example.com", [
+      { category: "billing", language: "en" }
+    ]);
+    const done = await createTicket(customer, agent);
+    const oldNormal = await createTriagedTicket(customer, {
+      priority: "normal"
+    });
+    const oldUrgent = await createTriagedTicket(customer, {
+      priority: "urgent"
+    });
+    const newUrgent = await createTriagedTicket(customer, {
+      priority: "urgent"
+    });
+    await setCreatedAgo(oldNormal.id, 30);
+    await setCreatedAgo(oldUrgent.id, 20);
+    await setCreatedAgo(newUrgent.id, 10);
+    await AppDataSource.getRepository(Ticket).update(done.id, {
+      status: "resolved"
+    });
+
+    const result = await assignNextWaitingTicket(agent.id);
+
+    expect(result).toMatchObject({ kind: "assigned", agentId: agent.id });
+    expect(await assigneeOf(oldUrgent.id)).toBe(agent.id);
+    expect(await ticketStatus(newUrgent.id)).toBe("triaged");
+    expect(await ticketStatus(oldNormal.id)).toBe("triaged");
+
+    const rows = await AppDataSource.getRepository(Outbox).find();
+    expect(rows.map((row) => row.payload)).toMatchObject([
+      {
+        type: "ticket.assigned",
+        ticketId: oldUrgent.id,
+        data: { assigneeId: agent.id, reason: "agent_freed" }
+      }
+    ]);
+  });
+
+  it("stamps lastAssignedAt and updatedAt with the injected clock", async () => {
+    const agent = await createSkilledAgent("clock@example.com", [
+      { category: "billing", language: "en" }
+    ]);
+    const ticket = await createTriagedTicket(customer);
+    const at = new Date("2030-01-01T00:00:00Z");
+
+    await assignTicket(ticket.id, "triaged", () => at);
+
+    const saved = await AppDataSource.getRepository(User).findOneByOrFail({
+      id: agent.id
+    });
+    expect(saved.lastAssignedAt).toEqual(at);
+    const assigned = await AppDataSource.getRepository(Ticket).findOneByOrFail({
+      id: ticket.id
+    });
+    expect(assigned.updatedAt).toEqual(at);
+  });
+
   it("the sweeper assigns tickets waiting over a minute with reason sweeper", async () => {
     const agent = await createSkilledAgent("sweep@example.com", [
       { category: "billing", language: "en" }
@@ -228,7 +297,7 @@ describe("waiting queue", () => {
     expect(await assigneeOf(waiting.id)).toBe(agent.id);
     expect(await ticketStatus(fresh.id)).toBe("triaged");
 
-    const rows = await AppDataSource.getRepository(OutBox).find();
+    const rows = await AppDataSource.getRepository(Outbox).find();
     expect(rows.map((row) => row.payload)).toMatchObject([
       {
         type: "ticket.assigned",
@@ -236,5 +305,41 @@ describe("waiting queue", () => {
         data: { assigneeId: agent.id, reason: "sweeper" }
       }
     ]);
+  });
+
+  it("the sweeper skips tickets nobody can take and reaches the ones behind them", async () => {
+    const agent = await createSkilledAgent("en@example.com", [
+      { category: "billing", language: "en" }
+    ]);
+    const stuckFirst = await createTriagedTicket(customer, { language: "ar" });
+    const stuckSecond = await createTriagedTicket(customer, { language: "ar" });
+    const takeable = await createTriagedTicket(customer, { language: "en" });
+    await setCreatedAgo(stuckFirst.id, 30);
+    await setCreatedAgo(stuckSecond.id, 20);
+    await setCreatedAgo(takeable.id, 10);
+
+    await assignWaitingTickets(new Date(), 2);
+
+    expect(await assigneeOf(takeable.id)).toBe(agent.id);
+    expect(await ticketStatus(stuckFirst.id)).toBe("triaged");
+    expect(await ticketStatus(stuckSecond.id)).toBe("triaged");
+  });
+
+  it("the sweeper keeps going while the batch is full", async () => {
+    const agent = await createSkilledAgent("en@example.com", [
+      { category: "billing", language: "en" }
+    ]);
+    const tickets = [];
+    for (let i = 0; i < 5; i++) {
+      const ticket = await createTriagedTicket(customer);
+      await setCreatedAgo(ticket.id, 10);
+      tickets.push(ticket);
+    }
+
+    await assignWaitingTickets(new Date(), 2);
+
+    for (const ticket of tickets) {
+      expect(await assigneeOf(ticket.id)).toBe(agent.id);
+    }
   });
 });

@@ -3,14 +3,20 @@ import { AppDataSource } from "../../src/db/config.js";
 import { Ticket } from "../../src/db/entities/Ticket.js";
 import type { User } from "../../src/db/entities/User.js";
 import type { Clock } from "../../src/domain/sla.js";
-import { runSlaCheck } from "../../src/services/slaService.js";
+import {
+  BreachResult,
+  breachTicket,
+  runSlaCheck
+} from "../../src/services/slaService.js";
 import {
   createCustomer,
   createSkilledAgent,
-  createTriagedTicket
+  createTriagedTicket,
+  waitForLockWaiters
 } from "./helpers.js";
 import type { TicketEvent } from "../../src/bus/events.js";
-import { OutBox } from "../../src/db/entities/OutBox.js";
+import { Outbox } from "../../src/db/entities/Outbox.js";
+import { lockBreachableTicket } from "../../src/db/repositories/slaRepository.js";
 
 const MINUTE = 60 * 1000;
 let start: number;
@@ -21,7 +27,7 @@ function clockAt(minutes: number): Clock {
 }
 
 async function published(): Promise<TicketEvent[]> {
-  const rows = await AppDataSource.getRepository(OutBox).find({
+  const rows = await AppDataSource.getRepository(Outbox).find({
     order: { id: "ASC" }
   });
   return rows.map((row) => row.payload);
@@ -152,16 +158,41 @@ describe("SLA watcher", () => {
     expect(await published()).toHaveLength(0);
   });
 
+  it("keeps going while the batch is full", async () => {
+    const tickets = [];
+    for (let i = 0; i < 5; i++) {
+      tickets.push(await ticketDueIn(60));
+    }
+
+    await runSlaCheck(clockAt(61), 2);
+
+    for (const ticket of tickets) {
+      expect((await findTicket(ticket.id)).slaBreachedAt).not.toBeNull();
+    }
+  });
+
   it("two watchers at once breach a ticket only once", async () => {
     const current = await billingAgent("current@example.com");
     await billingAgent("other@example.com");
-    await ticketDueIn(60, current);
+    const ticket = await ticketDueIn(60, current);
+    const clock = clockAt(61);
 
-    await Promise.all([runSlaCheck(clockAt(61)), runSlaCheck(clockAt(61))]);
+    let running!: Promise<BreachResult[]>;
+    await AppDataSource.transaction(async (manager) => {
+      expect(
+        await lockBreachableTicket(manager, ticket.id, clock())
+      ).not.toBeNull();
+      running = Promise.all([
+        breachTicket(ticket.id, clock),
+        breachTicket(ticket.id, clock)
+      ]);
+      await waitForLockWaiters(2);
+    });
+    const results = await running;
 
-    const breaches = (await published()).filter(
-      (event) => event.type === "ticket.sla_breached"
-    );
-    expect(breaches).toHaveLength(1);
+    expect(results.map((result) => result.kind).sort()).toEqual([
+      "breached",
+      "skipped"
+    ]);
   });
 });

@@ -1,7 +1,9 @@
 import { closeRabbitMq, connectRabbitMq, subscribe } from "../bus/eventBus.js";
 import { AppDataSource } from "../db/config.js";
-import { findWaitingTicketsForAgent } from "../db/repositories/assignmentRepository.js";
-import { assignTicket } from "../services/assignmentService.js";
+import {
+  assignNextWaitingTicket,
+  assignTicket
+} from "../services/assignmentService.js";
 import { onShutdown } from "../shutdown.js";
 
 await AppDataSource.initialize();
@@ -18,12 +20,5 @@ await subscribe("assignment", async (event) => {
     return;
   }
 
-  const waitingTicketIds = await findWaitingTicketsForAgent(
-    AppDataSource.manager,
-    event.data.assigneeId
-  );
-  for (const ticketId of waitingTicketIds) {
-    const result = await assignTicket(ticketId, "agent_freed");
-    if (result.kind !== "skipped") break;
-  }
+  await assignNextWaitingTicket(event.data.assigneeId);
 });

@@ -4,7 +4,6 @@ import { Ticket } from "../entities/Ticket.js";
 import { User } from "../entities/User.js";
 import { AppDataSource } from "../config.js";
 
-
 export interface TicketForAssignment {
   id: string;
   assigneeId: number | null;
@@ -54,7 +53,7 @@ export async function findAgentForAssignment(
     JOIN agent_skills s ON s."agentId" = u.id
     WHERE u.role = 'agent'
     AND s.category = $1 AND s.language = $2
-    AND u.id IS DISTINCT FROM $3   
+    AND u.id IS DISTINCT FROM $3
     ORDER BY u.id
     FOR UPDATE OF u`,
     [input.category, input.language, input.excludeAgentId]
@@ -81,18 +80,15 @@ export async function countOpenTickets(
 export async function saveAssignment(
   manager: EntityManager,
   ticketId: string,
-  agentId: number
+  agentId: number,
+  now: Date
 ): Promise<void> {
   await manager.update(
     Ticket,
     { id: ticketId },
-    { assigneeId: agentId, status: "assigned" }
+    { assigneeId: agentId, status: "assigned", updatedAt: now }
   );
-  await manager.update(
-    User,
-    { id: agentId },
-    { lastAssignedAt: () => "now()" }
-  );
+  await manager.update(User, { id: agentId }, { lastAssignedAt: now });
 }
 
 export async function findWaitingTicketsForAgent(
@@ -113,14 +109,25 @@ LIMIT $2`,
   return rows.map((row) => row.id);
 }
 
-export async function findWaitingTicketIds(
+export async function findAssignableWaitingTicketIds(
   olderThan: Date,
   limit = 100
 ): Promise<string[]> {
   const rows = await AppDataSource.query<{ id: string }[]>(
-    `SELECT id FROM tickets
-WHERE status = 'triaged' AND "updatedAt" < $1
-ORDER BY priority DESC, "createdAt"
+    `SELECT t.id
+FROM tickets t
+JOIN triage_results r ON r."ticketId" = t.id
+WHERE t.status = 'triaged' AND t."updatedAt" < $1
+AND EXISTS (
+  SELECT 1
+  FROM agent_skills s
+  JOIN users u ON u.id = s."agentId"
+  WHERE s.category = r.category AND s.language = r.language
+  AND u.role = 'agent'
+  AND (SELECT count(*) FROM tickets o
+       WHERE o."assigneeId" = u.id AND o.status = 'assigned') < u."maxOpenTickets"
+)
+ORDER BY t.priority DESC, t."createdAt"
 LIMIT $2`,
     [olderThan, limit]
   );

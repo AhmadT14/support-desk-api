@@ -1,4 +1,3 @@
-import { errorMessage } from "../bus/eventBus.js";
 import { ticketAssigned, ticketSlaBreached } from "../bus/events.js";
 import { AppDataSource } from "../db/config.js";
 import { addToOutbox } from "../db/repositories/outboxRepository.js";
@@ -7,19 +6,11 @@ import {
   lockBreachableTicket,
   saveBreach
 } from "../db/repositories/slaRepository.js";
-import type { Priority } from "../domain/enums.js";
 import type { Clock } from "../domain/sla.js";
+import { errorMessage } from "../errors/errorMessage.js";
 import { pickAgent } from "./assignmentService.js";
 
-export type BreachResult =
-  | { kind: "skipped" }
-  | {
-      kind: "breached";
-      priority: Priority;
-      slaDueAt: Date;
-      previousAssigneeId: number | null;
-      newAssigneeId: number | null;
-    };
+export type BreachResult = { kind: "skipped" } | { kind: "breached" };
 
 export function breachTicket(
   ticketId: string,
@@ -69,24 +60,24 @@ export function breachTicket(
         )
       );
     }
-    return {
-      kind: "breached",
-      priority: ticket.priority,
-      slaDueAt: ticket.slaDueAt,
-      previousAssigneeId: ticket.assigneeId,
-      newAssigneeId
-    };
+    return { kind: "breached" };
   });
 }
 
-export async function runSlaCheck(clock: Clock): Promise<void> {
-  const ids = await findBreachedTicketIds(clock());
-
-  for (const id of ids) {
-    try {
-      await breachTicket(id, clock);
-    } catch (error: unknown) {
-      console.error(`sla: ticket ${id} failed:`, errorMessage(error));
+export async function runSlaCheck(
+  clock: Clock,
+  batchSize = 100
+): Promise<void> {
+  for (;;) {
+    const ids = await findBreachedTicketIds(clock(), batchSize);
+    let breached = 0;
+    for (const id of ids) {
+      try {
+        if ((await breachTicket(id, clock)).kind === "breached") breached++;
+      } catch (error: unknown) {
+        console.error(`sla: ticket ${id} failed:`, errorMessage(error));
+      }
     }
+    if (ids.length < batchSize || breached === 0) return;
   }
 }
