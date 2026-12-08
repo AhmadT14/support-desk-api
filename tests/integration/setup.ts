@@ -4,9 +4,7 @@ import { AppDataSource } from "../../src/db/config.js";
 vi.mock("../../src/bus/eventBus.js", () => ({
   publish: vi.fn(() => Promise.resolve()),
   publishToQueue: vi.fn(() => Promise.resolve()),
-  isKnownDown: vi.fn(() => true),
-  errorMessage: (error: unknown) =>
-    error instanceof Error ? error.message : String(error)
+  isKnownDown: vi.fn(() => true)
 }));
 
 beforeAll(async () => {

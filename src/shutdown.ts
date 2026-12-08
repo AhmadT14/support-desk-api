@@ -1,3 +1,5 @@
+import { errorMessage } from "./errors/errorMessage.js";
+
 const SIGNALS = ["SIGTERM", "SIGINT"] as const;
 
 export function onShutdown(name: string, close: () => Promise<void>): void {
@@ -17,10 +19,7 @@ export function onShutdown(name: string, close: () => Promise<void>): void {
         process.exit(0);
       })
       .catch((error: unknown) => {
-        console.error(
-          `${name}: shutdown failed:`,
-          error instanceof Error ? error.message : String(error)
-        );
+        console.error(`${name}: shutdown failed:`, errorMessage(error));
         process.exit(1);
       });
   };

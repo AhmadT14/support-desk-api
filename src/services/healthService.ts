@@ -1,5 +1,6 @@
-import { pingRabbitMq, errorMessage } from "../bus/eventBus.js";
+import { pingRabbitMq } from "../bus/eventBus.js";
 import { isPostgresUp, withTimeout } from "../db/probe.js";
+import { errorMessage } from "../errors/errorMessage.js";
 export type DependencyStatus = "up" | "down";
 
 export interface HealthReport {
