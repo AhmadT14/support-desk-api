@@ -31,7 +31,11 @@ describe("RuleClassifier: priority", () => {
     ["أين أجد الفاتورة", "low"],
     ["The export feature is not working", "normal"],
     ["I can't find the settings page", "normal"],
-    ["My invoice has the wrong address", "normal"]
+    ["My invoice has the wrong address", "normal"],
+    ["The app crashes when I pay, how can I finish my order?", "normal"],
+    ["التطبيق لا يعمل، كيف بدي أشتغل؟", "normal"],
+    ["Payment page shows an error. How do I pay now?", "normal"],
+    ["How do I update my payment method?", "low"]
   ])("%j -> %s", async (body, priority) => {
     expect((await classify(body)).priority).toBe(priority);
   });

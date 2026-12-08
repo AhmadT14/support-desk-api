@@ -1,6 +1,23 @@
 import type { Category } from "../domain/enums.js";
 import { keywordPattern } from "./normalize.js";
 
+const BUG_KEYWORDS = [
+  "error",
+  "crash",
+  "broken",
+  "not working",
+  "bug",
+  "fail",
+  "exception",
+  "خطأ",
+  "لا يعمل",
+  "عطل",
+  "تعطل",
+  "مش شغال"
+];
+
+export const REPORTS_A_PROBLEM = keywordPattern(BUG_KEYWORDS);
+
 const FEATURE_REQUEST_PHRASES = [
   "please add",
   "would be nice",
@@ -63,23 +80,7 @@ const CATEGORY_KEYWORDS: [Category, string[]][] = [
       "رمز التحقق"
     ]
   ],
-  [
-    "bug",
-    [
-      "error",
-      "crash",
-      "broken",
-      "not working",
-      "bug",
-      "fail",
-      "exception",
-      "خطأ",
-      "لا يعمل",
-      "عطل",
-      "تعطل",
-      "مش شغال"
-    ]
-  ],
+  ["bug", BUG_KEYWORDS],
   ["feature_request", ["feature", "ميزة", ...FEATURE_REQUEST_PHRASES]],
   ["how_to", HOW_TO_PHRASES]
 ];

@@ -1,5 +1,5 @@
 import type { Priority } from "../domain/enums.js";
-import { QUESTION_OR_REQUEST } from "./categoryRules.js";
+import { QUESTION_OR_REQUEST, REPORTS_A_PROBLEM } from "./categoryRules.js";
 import { keywordPattern, phrasePattern } from "./normalize.js";
 
 const CANT = [
@@ -83,6 +83,9 @@ export function findPriority(normalizedText: string): Priority {
   );
   if (match) {
     return match[0];
+  }
+  if (REPORTS_A_PROBLEM.test(normalizedText)) {
+    return "normal";
   }
   return QUESTION_OR_REQUEST.test(normalizedText) ? "low" : "normal";
 }
