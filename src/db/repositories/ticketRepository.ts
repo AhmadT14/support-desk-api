@@ -199,3 +199,10 @@ export async function saveTriage(
     }
   );
 }
+
+export function findFollowUpTicket(ticketId: string): Promise<Ticket | null> {
+  return ticketRepository.findOne({
+    where: { id: ticketId },
+    select: { source: true, discordToken: true, createdAt: true }
+  });
+}

@@ -7,6 +7,7 @@ import {
   assertTopology,
   DEAD_LETTER_QUEUE,
   EVENTS_EXCHANGE,
+  LIVE_EXCHANGE,
   QUEUES,
   type QueueEventTypes,
   type QueueKey,
@@ -19,6 +20,8 @@ import { eventSchemas, type EventOf, type TicketEvent } from "./events.js";
 import { DependencyUnavailable } from "../errors/appErrors.js";
 import type { DeadLetterReason, TicketEventTypes } from "../domain/enums.js";
 import { isPostgresUp } from "../db/probe.js";
+import { randomUUID } from "node:crypto";
+import { errorMessage } from "../errors/errorMessage.js";
 
 const url = `amqp://${encodeURIComponent(env.RABBITMQ_USERNAME)}:${encodeURIComponent(
   env.RABBITMQ_PASSWORD
@@ -31,10 +34,6 @@ let currentSubscribeChannel: Channel | undefined;
 let connected = false;
 let blocked = false;
 const POSTGRES_DOWN_DELAY_MS = 5000;
-
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 const PRECONDITION_FAILED = 406;
 
@@ -156,6 +155,10 @@ export async function publish(event: TicketEvent): Promise<void> {
   await publishConfirmed(EVENTS_EXCHANGE, event.type, event, event.id);
 }
 
+export async function publishLiveSignal(): Promise<void> {
+  await publishConfirmed(LIVE_EXCHANGE, "", {}, randomUUID());
+}
+
 export async function publishToQueue(
   queue: string,
   payload: Record<string, unknown>,
@@ -263,9 +266,13 @@ async function handleMessage<T>(
       channel.ack(message);
     });
   } catch (error) {
-    if (isKnownDown() || !(await isPostgresUp())) {
+    if (
+      error instanceof DependencyUnavailable ||
+      isKnownDown() ||
+      !(await isPostgresUp())
+    ) {
       console.error(
-        `${consumer}: a dependency is down (RabbitMQ or PostgreSQL), requeueing message ${String(message.properties.messageId)}:`,
+        `${consumer}: a dependency is down, requeueing message ${String(message.properties.messageId)}:`,
         errorMessage(error)
       );
       await setTimeout(POSTGRES_DOWN_DELAY_MS);
@@ -300,6 +307,30 @@ export function subscribe<Q extends QueueKey>(
         EventOf<QueueEventTypes<Q>> | undefined,
     handler
   );
+}
+
+export function subscribeLive(onSignal: () => void): void {
+  if (!connection) {
+    throw new Error("connectRabbitMq() must be called before subscribeLive()");
+  }
+  const channel = connection.createChannel({
+    setup: async (ch: Channel) => {
+      await ch.assertExchange(LIVE_EXCHANGE, "fanout", { durable: true });
+      const { queue } = await ch.assertQueue("", {
+        exclusive: true,
+        autoDelete: true
+      });
+      await ch.bindQueue(queue, LIVE_EXCHANGE, "");
+      await ch.consume(
+        queue,
+        () => {
+          onSignal();
+        },
+        { noAck: true }
+      );
+    }
+  });
+  channel.on("error", onChannelError("live"));
 }
 
 export function subscribeDeadLetters(

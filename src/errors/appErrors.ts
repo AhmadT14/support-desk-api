@@ -82,3 +82,9 @@ export class DependencyUnavailable extends AppError {
     super(message, ERROR_CODES.DEPENDENCY_UNAVAILABLE);
   }
 }
+
+export class DiscordRejectedError extends Error {
+  constructor(public readonly status: number) {
+    super(`Discord rejected the message: ${String(status)}`);
+  }
+}

@@ -24,7 +24,8 @@
     "worker:sla": "npm run build && node dist/workers/slaWatcher.js",
     "worker:outbox": "npm run build && node dist/workers/outboxRelay.js",
     "test:integration": "vitest run --project integration",
-    "try:llm": "npm run build && node dist/scripts/try-llm.js"
+    "try:llm": "npm run build && node dist/scripts/try-llm.js",
+    "worker:notifier": "npm run build && node dist/workers/notifier.js"
   },
   "keywords": [],
   "author": "",

@@ -22,3 +22,10 @@ export async function findOrCreateDiscordCustomer(
 
   return manager.findOneByOrFail(User, { discordUserId });
 }
+
+export async function findDiscordUserId(
+  userId: number
+): Promise<string | null> {
+  const user = await repository.findOneBy({ id: userId });
+  return user?.discordUserId ?? null;
+}
