@@ -4,13 +4,10 @@ import { AppDataSource } from "../../src/db/config.js";
 import { Ticket } from "../../src/db/entities/Ticket.js";
 import { TicketMessage } from "../../src/db/entities/TicketMessage.js";
 import { User } from "../../src/db/entities/User.js";
-import type {
-  Category,
-  Language,
-  Priority
-} from "../../src/domain/enums.js";
+import type { Category, Language, Priority } from "../../src/domain/enums.js";
 import { AgentSkill } from "../../src/db/entities/AgentSkill.js";
 import { TriageResult } from "../../src/db/entities/TriageResult.js";
+import { setTimeout as sleep } from "node:timers/promises";
 
 export async function createCustomer(email: string): Promise<User> {
   return AppDataSource.getRepository(User).save({
@@ -142,4 +139,17 @@ export async function setCreatedAgo(
      WHERE "id" = $1`,
     [ticketId, minutes]
   );
+}
+
+export async function waitForLockWaiters(count: number): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const [row] = await AppDataSource.query<{ waiting: number }[]>(
+      `SELECT count(*)::int AS waiting FROM pg_stat_activity
+       WHERE datname = current_database() AND wait_event_type = 'Lock'`
+    );
+    if ((row?.waiting ?? 0) >= count) return;
+    await sleep(20);
+  }
+  throw new Error(`fewer than ${String(count)} queries waited on a lock`);
 }
