@@ -32,6 +32,7 @@ eventsRouter.get(
       "Cache-Control": "no-cache",
       Connection: "keep-alive"
     });
+    res.write(`id: ${String(lastSentId)}\n\n`);
     const client: StreamClient = {
       user: req.user,
       res,
