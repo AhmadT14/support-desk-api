@@ -4,7 +4,7 @@ import eslintConfigPrettier from "eslint-config-prettier";
 import tseslint from "typescript-eslint";
 
 export default defineConfig([
-  { ignores: ["dist/**", "**/*.d.ts"] },
+  { ignores: ["dist/**", "coverage/**", "**/*.d.ts"] },
   {
     files: ["src/**/*.{js,ts}", "tests/**/*.{js,ts}"],
     extends: [
