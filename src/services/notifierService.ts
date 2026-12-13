@@ -43,12 +43,21 @@ export function createNotifier(deps: NotifierDeps) {
     if (event.type !== "ticket.assigned") return;
 
     const ticket = await deps.findFollowUpTicket(event.ticketId);
-    if (!ticket) return;
+    if (!ticket || ticket.source !== "discord") return;
 
+    const now = deps.clock();
+    const age = `${String(Math.round((now.getTime() - ticket.createdAt.getTime()) / 1000))} s`;
     const token = ticket.discordToken;
-    if (token === null || !canFollowUp(ticket, deps.clock())) {
+
+    if (token === null) {
       console.info(
-        `notifier: follow-up skipped for ticket ${event.ticketId}: not a Discord ticket or token expired`
+        `notifier: follow-up skipped for ticket ${event.ticketId}: token already cleared (age ${age})`
+      );
+      return;
+    }
+    if (!canFollowUp(ticket, now)) {
+      console.info(
+        `notifier: follow-up skipped for ticket ${event.ticketId}: interaction token expired (age ${age})`
       );
       return;
     }
@@ -60,8 +69,8 @@ export function createNotifier(deps: NotifierDeps) {
         error instanceof DiscordRejectedError &&
         (error.status === 401 || error.status === 404)
       ) {
-        console.info(
-          `notifier: follow-up skipped for ticket ${event.ticketId}: token expired`
+        console.warn(
+          `notifier: follow-up for ticket ${event.ticketId} rejected with ${String(error.status)} (age ${age}): token expired, or DISCORD_APP_ID is wrong`
         );
         return;
       }
