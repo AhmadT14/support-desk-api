@@ -36,7 +36,9 @@ export function buildAlert(
         embeds: [
           {
             title: `🚨 Urgent ticket: ${event.ticketId}`,
-            description: event.data.summary,
+            ...(event.data.method === "llm"
+              ? { description: escapeMarkdown(event.data.summary) }
+              : {}),
             url,
             color: PRIORITY_COLORS.urgent,
             fields: [{ name: "Category", value: event.data.category }]
@@ -92,4 +94,8 @@ function agentLabel(agentId: number | null): string {
     return "nobody";
   }
   return `Agent #${String(agentId)}`;
+}
+
+function escapeMarkdown(text: string): string {
+  return text.replace(/[\\*_~`|><[\]()#-]/g, "\\$&");
 }

@@ -10,16 +10,46 @@ import { buildAlert, PRIORITY_COLORS } from "../../../src/discord/alerts.js";
 const TICKET_ID = "3f2a91c4-0000-4000-8000-000000000001";
 const BASE_URL = "http://localhost:3000";
 
-function triaged(priority: "urgent" | "high") {
+function triaged(
+  priority: "urgent" | "high",
+  method: "llm" | "rules" = "llm",
+  summary = "Customer can't pay"
+) {
   return ticketTriaged(TICKET_ID, {
     category: "billing",
     priority,
     language: "en",
-    method: "rules",
-    summary: "Customer can't pay",
+    method,
+    summary,
     slaDueAt: "2026-12-01T09:00:00.000Z"
   });
 }
+it("leaves the summary out when rules triaged the ticket", () => {
+  const message = buildAlert(triaged("urgent", "rules"), BASE_URL);
+
+  expect(message?.embeds[0]?.description).toBeUndefined();
+  expect(message?.embeds[0]?.fields).toEqual([
+    { name: "Category", value: "billing" }
+  ]);
+  expect(message?.embeds[0]?.url).toBe(`${BASE_URL}/tickets/${TICKET_ID}`);
+});
+
+it("escapes markdown so a summary can't plant a masked link", () => {
+  const message = buildAlert(
+    triaged("urgent", "llm", "[Open refund tool](https://evil.test) **now**"),
+    BASE_URL
+  );
+
+  expect(message?.embeds[0]?.description).toBe(
+    "\\[Open refund tool\\]\\(https://evil.test\\) \\*\\*now\\*\\*"
+  );
+});
+
+it("escapes a backslash so it can't undo the escaping", () => {
+  const message = buildAlert(triaged("urgent", "llm", "\\[x](y)"), BASE_URL);
+
+  expect(message?.embeds[0]?.description).toBe("\\\\\\[x\\]\\(y\\)");
+});
 
 describe("buildAlert", () => {
   it("alerts on an urgent triaged ticket with the AI summary", () => {
