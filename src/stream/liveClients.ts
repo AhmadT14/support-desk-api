@@ -23,6 +23,7 @@ export async function drain(client: StreamClient): Promise<void> {
   client.draining = true;
   try {
     do {
+      if (client.res.writableEnded) break;
       client.dirty = false;
       const maxId = await findMaxEventId();
       const upTo = Math.min(maxId, client.lastSentId + 500);
@@ -60,6 +61,11 @@ export function addClient(client: StreamClient): void {
 }
 export function removeClient(client: StreamClient): void {
   clients.delete(client);
+}
+
+export function closeAllClients(): void {
+  for (const client of clients) client.res.end();
+  clients.clear();
 }
 
 setInterval(() => {
