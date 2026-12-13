@@ -123,7 +123,7 @@ Return a corrected output.`;
             max_output_tokens: MAX_OUTPUT_TOKENS
           }
         },
-        { timeout: TIMEOUT_MS, maxRetries: 0 }
+        { timeout: TIMEOUT_MS, maxRetries: 2 }
       );
     } catch (error) {
       this.noteFailure();

@@ -86,7 +86,7 @@ describe("LlmClassifier: valid output", () => {
 
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({ model: MODEL, store: false }),
-      { timeout: 10_000, maxRetries: 0 }
+      { timeout: 10_000, maxRetries: 2 }
     );
   });
 
