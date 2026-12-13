@@ -418,7 +418,7 @@ Declared once in `src/bus/topology.ts`. Every process (API and each worker) asse
 ```
 exchange: support.events   type: topic    durable: yes
 exchange: support.dlx      type: fanout   durable: yes
-exchange: support.live     type: fanout   durable: yes   (messages not persistent: a lost signal is harmless)
+exchange: support.live     type: fanout   durable: yes   (a lost signal is harmless: the 15 s drain catches up)
 
 queue: triage.q        quorum, durable, x-delivery-limit: 5, x-dead-letter-exchange: support.dlx
   binding: support.events -> triage.q       key: ticket.created
@@ -445,8 +445,8 @@ queue: support.dead    quorum, durable, x-delivery-limit: -1 (no limit)
   whose save keeps failing (PostgreSQL down for about 9 minutes) would be deleted.
   consumer: Dead-letter worker (saves to dead_letters)
 
-queue: live.<instanceId>   classic, exclusive, auto-delete, not durable
-  binding: support.live -> live.<instanceId>
+queue: (server-named, amq.gen-...)   classic, exclusive, auto-delete, not durable
+  binding: support.live -> that queue, one per API instance
   consumer: the API instance that declared it
   it only carries "event_log has new rows" signals, never the events themselves
 ```
@@ -454,7 +454,7 @@ queue: live.<instanceId>   classic, exclusive, auto-delete, not durable
 ### Why durable vs temporary
 
 - `triage.q`, `assignment.q`, `notifier.q`, `eventlog.q`: every event must be handled even if the worker was down when it was published, or RabbitMQ restarted. So: durable quorum queues + persistent messages.
-- `live.<instanceId>`: it only feeds browsers connected to that instance right now. If the instance is down, nobody is connected to it, so there is nothing to lose. A browser that reconnects catches up from `event_log`, not from the queue. A durable queue here would fill up forever after the instance dies.
+- the live queue (one server-named queue per API instance): it only feeds browsers connected to that instance right now. If the instance is down, nobody is connected to it, so there is nothing to lose. A browser that reconnects catches up from `event_log`, not from the queue. A durable queue here would fill up forever after the instance dies.
 
 ### Rules for every publish and consume
 
@@ -524,10 +524,10 @@ API          writes ticket.resolved      --> assignment.q, notifier.q, eventlog.
 SLA watcher  writes ticket.sla_breached  --> notifier.q, eventlog.q
 SLA watcher  writes ticket.assigned      --> notifier.q, eventlog.q   (when it reassigns)
 Sweeper      writes ticket.assigned      --> notifier.q, eventlog.q   (waiting ticket got an agent)
-Event log    writes event_log, then signals support.live --> live.<instanceId> (each API reads event_log)
+Event log    writes event_log, then signals support.live --> each API's live queue (each API reads event_log)
 ```
 
-Each worker is its own process: `npm run worker:triage`, `worker:assign`, `worker:notify`, `worker:sla`, `worker:sweeper`, `worker:outbox`, `worker:event-log`, `worker:dead-letters`. They share code but no memory, and only talk through events.
+Each worker is its own process: `npm run worker:triage`, `worker:assign`, `worker:notifier`, `worker:sla`, `worker:sweeper`, `worker:outbox`, `worker:event-log`, `worker:dead-letters`. They share code but no memory, and only talk through events.
 
 ### Live updates (SSE)
 
@@ -536,7 +536,8 @@ Choice: **the live queue is only a "something new" signal, and the API always re
 ```
 Event-log worker (one active consumer, prefetch 1, so it handles one message at a time)
   1. INSERT INTO event_log ... ON CONFLICT (eventId) DO NOTHING, commit
-  2. publish a signal to support.live (body: { maxId }), no confirm needed
+  2. publish an empty signal ({}) to support.live in the background: the ack doesn't
+     wait for it, and a failed or slow signal is only logged
   3. ack
   It does nothing else, so a Discord 429 in the notifier can't delay it.
   One writer, one row at a time: rows commit in id order, so a reader
@@ -562,7 +563,7 @@ GET /events/stream
 
   when to drain
     once on connect                               (catch-up)
-    on every signal from live.<instanceId>        (live)
+    on every signal from its live queue           (live)
     every 15 s together with the heartbeat        (covers a lost signal, or RabbitMQ down)
 
   only one drain runs per client at a time. A signal that arrives during a drain
@@ -767,7 +768,8 @@ Runs every minute and does three jobs. Steps 1 and 3 are built; step 2 is not bu
    need different skills, so a full group says nothing about the next ticket
    batch was full and at least one ticket was assigned -> run step 1 again at once
 
-2. Discord tokens older than 15 min -> SET discordToken = null
+2. Discord tokens of tickets created more than 15 min ago -> SET discordToken = null
+   (raw UPDATE, so updatedAt doesn't change)
 
 3. outbox rows published more than 7 days ago -> DELETE, 1000 at a time
    until fewer than 1000 are left to delete. Unpublished rows are never deleted.
@@ -1141,21 +1143,27 @@ Notifier
   Discord 429                wait retry_after (max 10 s, longer -> treated as down), then
                              retry. No ack until Discord accepts it
                              (or the message is dead-lettered)
-  Discord 5xx / network      dependency down: nack (not counted), pause the consumer 30 s
+  Discord 5xx / network      dependency down: wait 5 s, then nack (not counted)
   a failed notification never changes ticket state and never blocks other workers
 
   follow-up to the customer ("An agent is on it.", on ticket.assigned for a Discord ticket)
   the interaction token is valid for 15 minutes. After that the follow-up is skipped, not failed:
+  0. API ticket              nothing to send and nothing logged, ack
   1. before sending          send only if discordToken is not null
                              AND now() < ticket.createdAt + 15 min - 30 s
-                             otherwise: log "follow-up skipped: interaction token expired"
-                             (ticketId, age, never the token), no call to Discord, ack
+                             otherwise log one of two info lines (ticketId, age, never the
+                             token), no call to Discord, ack:
+                               token null   -> "follow-up skipped: token already cleared"
+                               too old      -> "follow-up skipped: interaction token expired"
                              The age is checked here and not left to the sweeper setting
                              discordToken to null: the sweeper runs once a minute, so the
                              token can be expired and still in the row. The 30 s margin
                              covers clock difference and the time the request takes
-  2. Discord answers         the token expired between the check and the call:
-     401 / 404               log the same "token expired" line, ack, move on
+  2. Discord answers         the token expired between the check and the call, or
+     401 / 404               DISCORD_APP_ID is wrong: log a warning with the status code
+                             and the age, ack, move on. It is a warning because the token
+                             was just judged valid, so a 401 / 404 on every follow-up
+                             points at the configuration, not at expiry
                              Only for this follow-up call. It is not an unexpected error,
                              so it is not retried 5 times and never reaches dead_letters:
                              a retry can't succeed, and an admin can't fix it by replaying
@@ -1183,7 +1191,8 @@ Outbox relay
   relay stopped              events wait in the table and go out in order when it starts
 
 Event-log worker
-  steps: insert event_log ON CONFLICT DO NOTHING, commit, signal support.live, ack
+  steps: insert event_log ON CONFLICT DO NOTHING, commit, ack. The support.live signal
+         goes out in the background; the ack doesn't wait for it
   crash after commit,        redelivered, the insert does nothing, the signal is sent again
   before ack                 (a signal with nothing new is harmless)
   signal lost                the 15 s drain in the API picks the rows up
@@ -1244,7 +1253,8 @@ Workers      dependency down (SELECT 1 fails): wait 5 s, then nack (not counted 
              messages in flight keep cycling until SELECT 1 works again. The backlog stays
              in the queue however long the outage lasts
 Stream       fails when connecting (before the headers): 503. Fails during replay or later:
-             close the connection, so the browser reconnects with the last id it received
+             logged, the connection stays open and lastSentId doesn't move, so the next
+             signal or the 15 s drain tries the same rows again
 ```
 
 ### The outbox

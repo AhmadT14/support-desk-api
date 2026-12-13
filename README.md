@@ -40,7 +40,7 @@ Built with Node.js, TypeScript (strict), Express 5, PostgreSQL, TypeORM and Zod.
 - the event-log worker saves every event to `event_log`
 - `GET /events/stream`, a Server-Sent Events stream for agents and admins, and a small dashboard at `/dashboard.html`
 
-Not built yet: clearing expired Discord tokens in the sweeper, and signup.
+Not built yet: signup.
 
 ## Requirements
 
@@ -78,6 +78,7 @@ Then fill it in:
 | `DISCORD_BOT_TOKEN`          | Developer Portal → your app → Bot → Reset Token                                                                                                                                                   |
 | `DISCORD_ALERTS_WEBHOOK_URL` | A channel webhook URL (Discord channel → Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL). The notifier posts staff alerts there. Leave it empty to send no staff alerts. |
 | `PUBLIC_BASE_URL`            | The address of the API, used for the ticket links in alerts. Default `http://localhost:3000`.                                                                                                     |
+| `SEED_AGENT_DISCORD_IDS`     | Optional, read by the seed only. Discord user ids for `agent1` … `agent6`, so staff alerts can mention them. See [step 4](#4-create-the-tables-and-the-seed-data).                                |
 
 The app checks every variable when it starts. If one is missing or wrong, it prints which one and exits.
 
@@ -96,7 +97,7 @@ npm run migrate
 npm run seed
 ```
 
-The seed creates 1 admin, 6 agents with different skills and languages, 5 customers and 20 tickets. 5 of the tickets are already assigned, so the seed saves a rules triage for them; the triage worker triages the other 15. On a fresh seed, `GET /admin/ai/usage` therefore shows `fallbackRate: 0.25` even when the LLM never fails. The seed writes a `ticket.created` event to the outbox for each ticket, in the same transaction as the tickets (the triage worker skips the 5 that are already assigned). So start the outbox relay (`npm run worker:outbox`) and the triage worker (`npm run worker:triage`); the 15 new tickets are triaged as soon as the relay publishes them. Until then `/admin/ai/usage` shows only the 5 seeded rows (`triaged: 5`, `fallbackRate: 1`). Every account uses the password `Password123!`:
+The seed creates 1 admin, 6 agents with different skills and languages, 5 customers and 20 tickets. Every ticket starts `new`, with no agent and no triage. The seed writes a `ticket.created` event to the outbox for each ticket, in the same transaction as the tickets, so the tickets go through the real pipeline: start the workers (`npm run worker:all`) and the outbox relay publishes the events, the triage worker classifies each ticket, and the assignment worker gives it to an agent with the matching skill. Some tickets can stay `triaged` when no agent with that skill has room. Every account uses the password `Password123!`:
 
 | Role     | Emails                                            |
 | -------- | ------------------------------------------------- |
@@ -104,17 +105,15 @@ The seed creates 1 admin, 6 agents with different skills and languages, 5 custom
 | agent    | `agent1@example.com` … `agent6@example.com`       |
 | customer | `customer1@example.com` … `customer5@example.com` |
 
-15 tickets are `new` with no agent. The other 5 are already triaged and given to an agent with the matching skill, so you can try the agent endpoints by hand:
+Once the workers have run, log in as an agent to see the tickets given to them. An agent gets `404` for a ticket given to another agent.
 
-| Ticket                            | Agent    | Status     |
-| --------------------------------- | -------- | ---------- |
-| Charged twice for my subscription | `agent1` | `assigned` |
-| App crashes when I upload a file  | `agent2` | `assigned` |
-| How do I change my email address? | `agent2` | `resolved` |
-| لا أستطيع تسجيل الدخول            | `agent3` | `assigned` |
-| Can't log in after password reset | `agent4` | `assigned` |
+**Mentions in staff alerts.** An urgent assignment alert mentions the agent only if the agent has a Discord user id; otherwise it says `Agent #3`. To give agents one, set `SEED_AGENT_DISCORD_IDS` in `.env` before seeding: Discord user ids for `agent1` … `agent6`, comma-separated, in order. Leave a slot empty to skip an agent, for example `,,123456789012345678` for `agent3` only. To get your id, turn on Discord → Settings → Advanced → Developer Mode, then right-click your name → Copy User ID. On a database that is already seeded, set it with SQL instead:
 
-An agent gets `404` for a ticket given to another agent, for example `agent1` opening "App crashes when I upload a file".
+```sql
+UPDATE users SET "discordUserId" = '123456789012345678' WHERE email = 'agent3@example.com';
+```
+
+A Discord account that belongs to an agent can't open tickets with `/ticket`; use a different Discord account, or the API, to act as the customer.
 
 The seed refuses to run on a database that already has users. To empty every table and seed again:
 
@@ -149,16 +148,16 @@ npm run worker:event-log
 npm run worker:dead-letters
 ```
 
-| Worker         | Queue          | What it does                                                                                                                |
-| -------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `triage`       | `triage.q`     | Triages each `ticket.created` (LLM, or rules as the fallback), saves the result and writes `ticket.triaged` to the outbox   |
-| `sweeper`      | none           | Every minute, gives waiting `triaged` tickets to agents with a free slot, and deletes outbox rows published over 7 days ago |
-| `dead-letters` | `support.dead` | Saves every message that failed 6 times (or was invalid) to `dead_letters`                                                  |
-| `outbox`       | none           | Publishes the events saved in the `outbox` table, in order                                                                  |
-| `assign`       | `assignment.q` | Gives each triaged ticket to a free agent, and gives waiting tickets to an agent who frees up                               |
-| `sla`          | none           | Every 30 s, marks overdue tickets as breached and reassigns them                                                            |
-| `notifier`     | `notifier.q`   | Posts staff alerts to `DISCORD_ALERTS_WEBHOOK_URL`, and the "An agent is on it." follow-up to Discord customers             |
-| `event-log`    | `eventlog.q`   | Saves every event to `event_log`, then signals the API instances so the live stream sends it                                |
+| Worker         | Queue          | What it does                                                                                                                                                             |
+| -------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `triage`       | `triage.q`     | Triages each `ticket.created` (LLM, or rules as the fallback), saves the result and writes `ticket.triaged` to the outbox                                                |
+| `sweeper`      | none           | Every minute, gives waiting `triaged` tickets to agents with a free slot, deletes outbox rows published over 7 days ago, and clears Discord tokens older than 15 minutes |
+| `dead-letters` | `support.dead` | Saves every message that failed 6 times (or was invalid) to `dead_letters`                                                                                               |
+| `outbox`       | none           | Publishes the events saved in the `outbox` table, in order                                                                                                               |
+| `assign`       | `assignment.q` | Gives each triaged ticket to a free agent, and gives waiting tickets to an agent who frees up                                                                            |
+| `sla`          | none           | Every 30 s, marks overdue tickets as breached and reassigns them                                                                                                         |
+| `notifier`     | `notifier.q`   | Posts staff alerts to `DISCORD_ALERTS_WEBHOOK_URL`, and the "An agent is on it." follow-up to Discord customers                                                          |
+| `event-log`    | `eventlog.q`   | Saves every event to `event_log`, then signals the API instances so the live stream sends it                                                                             |
 
 The API and the workers can start in any order. Each one that uses RabbitMQ declares the whole topology when it connects, and reconnects by itself when RabbitMQ comes back. The `sla` watcher and the `sweeper` only write to the database (their events go through the outbox), so they don't connect to RabbitMQ and keep running while it is down. Ctrl+C (or `SIGTERM`) stops taking new messages, finishes the current ones, then closes.
 
@@ -241,11 +240,11 @@ Do this once the API is running.
 
 A quick tunnel gets a new URL every time it starts, so repeat step 4 each time you restart `cloudflared`.
 
-A Discord user who opens a ticket becomes a customer automatically. They have no password, so they can't log in to the API.
+A Discord user who opens a ticket becomes a customer automatically. They have no password, so they can't log in to the API. A Discord account that belongs to an agent or admin gets _"Staff accounts can't open tickets with /ticket."_ instead.
 
 ## API
 
-Every route except `/auth/login`, `/health` and `/discord/interactions` needs a token in the `Authorization: Bearer <token>` header.
+Every route except `/auth/login`, `/health`, `/discord/interactions`, `/events/stream` and the static `/dashboard.html` needs a token in the `Authorization: Bearer <token>` header. `/events/stream` reads the same token from the `access_token` cookie that login sets instead, because `EventSource` can't send headers.
 
 The examples use bash. Log in first and keep the token:
 
@@ -441,7 +440,7 @@ curl "$BASE/admin/ai/usage?from=2026-11-01&to=2026-11-30" \
 
 ### `GET /events/stream`
 
-Agent or admin, with the `access_token` cookie from login (not `Authorization`: `EventSource` can't send headers). A Server-Sent Events stream. Each event has `id:` (its `event_log` id), `event:` (its type) and `data:` (the event as JSON). Agents get every `ticket.created` and the events of their own tickets, including the one that takes a ticket away from them. Admins get everything. Send `Last-Event-ID` to resume after that id; the browser does this by itself when it reconnects. Errors: `400` (`Last-Event-ID` isn't a whole number), `401`, `403`.
+Agent or admin, with the `access_token` cookie from login (not `Authorization`: `EventSource` can't send headers). A Server-Sent Events stream. Each event has `id:` (its `event_log` id), `event:` (its type) and `data:` (the event as JSON). Agents get every `ticket.created` and the events of their own tickets, including the one that takes a ticket away from them. Admins get everything. See [What an agent sees](#alerts-and-live-stream) for how a reassigned ticket is handled. Send `Last-Event-ID` to resume after that id; the browser does this by itself when it reconnects. Errors: `400` (`Last-Event-ID` isn't a whole number), `401`, `403`.
 
 ### Errors
 
@@ -484,11 +483,13 @@ The tests in `tests/unit/triage/injection.test.ts` send injection attempts in Ar
 
 ## Alerts and live stream
 
-**Staff alerts.** The notifier posts to `DISCORD_ALERTS_WEBHOOK_URL` for urgent triaged tickets, missed SLAs, and urgent assignments (it mentions the agent). It only sends the AI summary, never the customer's text. On `429` it waits `retry_after` and tries again. If Discord is down, the message is requeued and retried until Discord is back. A message Discord rejects (4xx) is dead-lettered.
+**Staff alerts.** The notifier posts to `DISCORD_ALERTS_WEBHOOK_URL` for urgent triaged tickets, missed SLAs, and urgent assignments (it mentions the agent if the agent has a Discord user id, see [step 4](#4-create-the-tables-and-the-seed-data)). It only sends the AI summary, never the customer's text: when the rules classifier triaged the ticket, its "summary" is the customer's own words, so the alert leaves it out and shows only the category and the link. Markdown in the summary is escaped, so it can't add links or formatting. On `429` it waits `retry_after` (at most 10 s; longer counts as Discord being down) and tries again. If Discord is down, the message is requeued and retried until Discord is back. A message Discord rejects (4xx) is dead-lettered.
 
 **Customer follow-up.** When a Discord ticket is assigned, the customer gets "An agent is on it." in their `/ticket` conversation. The interaction token lasts 15 minutes, so after that the follow-up is skipped and the reason is logged.
 
 **Dashboard.** Open http://localhost:3000/dashboard.html and log in as an agent or admin. Use localhost, not the tunnel: Cloudflare quick tunnels don't support SSE.
+
+**What an agent sees.** An agent gets every `ticket.created`, plus the events of the tickets assigned to them **now**: the filter looks at the ticket's current assignee, not at who had it when each event happened. This is intended. After a reassignment (for example a missed SLA), the new agent also gets the ticket's earlier events, so they see its whole history. The old agent keeps only the events that took the ticket away from them (`ticket.sla_breached` and the new `ticket.assigned`, through `previousAssigneeId`), not the ones from while they had it. `tests/integration/stream.test.ts` checks this for an admin and two agents.
 
 **Why the live queue may lose messages.** Each API instance binds its own temporary queue (exclusive, auto-delete) to `support.live`. While an instance is down its queue doesn't exist, and that's fine: the queue only carries "something new" signals, and the events themselves are in `event_log`. When the browser reconnects it sends `Last-Event-ID`, and the API sends what it missed from `event_log`. A lost signal is also picked up by the check every 15 s.
 
