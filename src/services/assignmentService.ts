@@ -119,8 +119,9 @@ export async function assignWaitingTickets(
     let assigned = 0;
     for (const id of ids) {
       try {
-        if ((await assignTicket(id, "sweeper", () => now)).kind === "assigned")
-          assigned++;
+        const result = await assignTicket(id, "sweeper", () => now);
+        console.info(`sweeper: ticket ${id} ${result.kind}`);
+        if (result.kind === "assigned") assigned++;
       } catch (error: unknown) {
         console.error(`sweeper: ticket ${id} failed:`, errorMessage(error));
       }

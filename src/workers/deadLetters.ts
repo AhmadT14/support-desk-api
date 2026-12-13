@@ -16,3 +16,5 @@ onShutdown("dead-letters", async () => {
 });
 
 await subscribeDeadLetters(recordDeadLetter);
+
+console.info("dead-letters: worker started");

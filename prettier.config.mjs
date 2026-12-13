@@ -1,6 +1,7 @@
 /** @type {import("prettier").Config} */
 const config = {
-  trailingComma: "none"
+  trailingComma: "none",
+  endOfLine: "auto"
 };
 
 export default config;

@@ -19,4 +19,7 @@ onShutdown("event-log", async () => {
 await subscribe("eventlog", async (event) => {
   await insertEventLog(event);
   await publishLiveSignal();
+  console.info(`event-log: saved ${event.type} for ticket ${event.ticketId}`);
 });
+
+console.info("event-log: worker started");

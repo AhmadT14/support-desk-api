@@ -38,5 +38,8 @@ console.info(
 await subscribe("triage", async (event) => {
   if (failOnPurpose) throw new Error("TRIAGE_FAIL=1, failing on purpose");
   await setTimeout(delayMs);
+  console.info(`triage: processing ticket ${event.ticketId}`);
   await triageTicket(classifier, event);
 });
+
+console.info("triage: worker started");

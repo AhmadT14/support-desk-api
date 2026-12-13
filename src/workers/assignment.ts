@@ -16,9 +16,15 @@ onShutdown("assignment", async () => {
 
 await subscribe("assignment", async (event) => {
   if (event.type === "ticket.triaged") {
-    await assignTicket(event.ticketId, "triaged");
+    const result = await assignTicket(event.ticketId, "triaged");
+    console.info(`assignment: ticket ${event.ticketId} ${result.kind}`);
     return;
   }
 
-  await assignNextWaitingTicket(event.data.assigneeId);
+  const result = await assignNextWaitingTicket(event.data.assigneeId);
+  console.info(
+    `assignment: agent ${String(event.data.assigneeId)} freed, ${result ? result.kind : "no waiting ticket"}`
+  );
 });
+
+console.info("assignment: worker started");

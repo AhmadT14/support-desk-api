@@ -1,22 +1,34 @@
+import { z } from "zod";
 import { hashPassword } from "../auth/password.js";
-import type {
-  Category,
-  Language,
-  Priority,
-  TicketStatus
-} from "../domain/enums.js";
+import { parseEnv } from "../config/parseEnv.js";
+import type { Category, Language } from "../domain/enums.js";
 import { ticketCreatedEvent } from "../services/ticketService.js";
 import { AppDataSource } from "./config.js";
 import { AgentSkill } from "./entities/AgentSkill.js";
 import { Ticket } from "./entities/Ticket.js";
 import { TicketMessage } from "./entities/TicketMessage.js";
-import { TriageResult } from "./entities/TriageResult.js";
 import { User } from "./entities/User.js";
 import { addToOutbox } from "./repositories/outboxRepository.js";
 
 const SEED_PASSWORD = "Password123!";
 const AGENT_MAX_OPEN_TICKETS = 5;
 const CUSTOMER_COUNT = 5;
+
+const seedEnv = parseEnv(
+  z.object({
+    SEED_AGENT_DISCORD_IDS: z
+      .string()
+      .default("")
+      .transform((value) => value.split(",").map((id) => id.trim()))
+      .pipe(
+        z.array(
+          z
+            .string()
+            .regex(/^(\d{17,20})?$/, "must be Discord user ids (17-20 digits)")
+        )
+      )
+  })
+);
 
 type Skill = [category: Category, language: Language];
 
@@ -49,32 +61,15 @@ const AGENT_SKILLS: Skill[][] = [
   ]
 ];
 
-interface SeedAssignment {
-  agent: number;
-  status: Extract<TicketStatus, "assigned" | "resolved">;
-  category: Category;
-  priority: Priority;
-  language: Language;
-  agentReply?: string;
-}
-
 interface SeedTicket {
   subject: string;
   body: string;
-  assignment?: SeedAssignment;
 }
 
 const TICKETS: SeedTicket[] = [
   {
     subject: "Charged twice for my subscription",
-    body: "I was charged twice this month for the same plan. Please refund one of the payments.",
-    assignment: {
-      agent: 1,
-      status: "assigned",
-      category: "billing",
-      priority: "high",
-      language: "en"
-    }
+    body: "I was charged twice this month for the same plan. Please refund one of the payments."
   },
   {
     subject: "Invoice shows the wrong amount",
@@ -82,14 +77,7 @@ const TICKETS: SeedTicket[] = [
   },
   {
     subject: "Can't log in after password reset",
-    body: "I reset my password but the login page still says invalid credentials. I can't use my account at all.",
-    assignment: {
-      agent: 4,
-      status: "assigned",
-      category: "account_access",
-      priority: "urgent",
-      language: "en"
-    }
+    body: "I reset my password but the login page still says invalid credentials. I can't use my account at all."
   },
   {
     subject: "Account locked",
@@ -97,14 +85,7 @@ const TICKETS: SeedTicket[] = [
   },
   {
     subject: "App crashes when I upload a file",
-    body: "Every time I upload a PDF larger than 5 MB the app crashes with an error.",
-    assignment: {
-      agent: 2,
-      status: "assigned",
-      category: "bug",
-      priority: "high",
-      language: "en"
-    }
+    body: "Every time I upload a PDF larger than 5 MB the app crashes with an error."
   },
   {
     subject: "Export button not working",
@@ -120,16 +101,7 @@ const TICKETS: SeedTicket[] = [
   },
   {
     subject: "How do I change my email address?",
-    body: "How can I change the email on my account? You can reach me at sam.customer@example.com.",
-    assignment: {
-      agent: 2,
-      status: "resolved",
-      category: "how_to",
-      priority: "low",
-      language: "en",
-      agentReply:
-        "Go to Settings > Account > Email, enter the new address and confirm it from the email we send you."
-    }
+    body: "How can I change the email on my account? You can reach me at sam.customer@example.com."
   },
   {
     subject: "Where can I download my invoices?",
@@ -153,14 +125,7 @@ const TICKETS: SeedTicket[] = [
   },
   {
     subject: "لا أستطيع تسجيل الدخول",
-    body: "نسيت كلمة المرور ولم يصلني رمز التحقق. لا أستطيع الدخول إلى حسابي.",
-    assignment: {
-      agent: 3,
-      status: "assigned",
-      category: "account_access",
-      priority: "urgent",
-      language: "ar"
-    }
+    body: "نسيت كلمة المرور ولم يصلني رمز التحقق. لا أستطيع الدخول إلى حسابي."
   },
   {
     subject: "حسابي مقفل",
@@ -186,14 +151,21 @@ const TICKETS: SeedTicket[] = [
 
 class SeedError extends Error {}
 
-async function seed(reset: boolean): Promise<void> {
+type SeedMode = "strict" | "reset" | "if-empty";
+
+async function seed(mode: SeedMode): Promise<void> {
   const passwordHash = await hashPassword(SEED_PASSWORD);
 
   await AppDataSource.transaction(async (manager) => {
     const existingUsers = await manager.count(User);
 
     if (existingUsers > 0) {
-      if (!reset) {
+      if (mode === "if-empty") {
+        console.info("seed: the database already has users, skipping");
+        return;
+      }
+
+      if (mode === "strict") {
         throw new SeedError(
           "The database already has users. Run `npm run seed -- --reset` to empty every table and seed again."
         );
@@ -219,7 +191,8 @@ async function seed(reset: boolean): Promise<void> {
           email: `agent${String(index + 1)}@example.com`,
           passwordHash,
           role: "agent",
-          maxOpenTickets: AGENT_MAX_OPEN_TICKETS
+          maxOpenTickets: AGENT_MAX_OPEN_TICKETS,
+          discordUserId: seedEnv.SEED_AGENT_DISCORD_IDS[index] || null
         })
       )
     );
@@ -248,23 +221,11 @@ async function seed(reset: boolean): Promise<void> {
         throw new SeedError("No customers to give tickets to");
       }
 
-      const assignment = seedTicket.assignment;
-      const agent = assignment ? agents[assignment.agent - 1] : undefined;
-
       const ticket = await manager.save(
         manager.create(Ticket, {
           customerId: customer.id,
           subject: seedTicket.subject,
-          source: "api",
-          ...(assignment && agent
-            ? {
-                status: assignment.status,
-                assigneeId: agent.id,
-                category: assignment.category,
-                priority: assignment.priority,
-                firstAgentReplyAt: assignment.agentReply ? new Date() : null
-              }
-            : {})
+          source: "api"
         })
       );
 
@@ -277,34 +238,6 @@ async function seed(reset: boolean): Promise<void> {
       );
 
       await addToOutbox(manager, ticketCreatedEvent(ticket));
-
-      if (!assignment || !agent) {
-        continue;
-      }
-
-      await manager.save(
-        manager.create(TriageResult, {
-          ticketId: ticket.id,
-          method: "rules",
-          category: assignment.category,
-          priority: assignment.priority,
-          language: assignment.language,
-          sentiment: "neutral",
-          summary: seedTicket.subject,
-          promptVersion: 1,
-          latencyMs: 0
-        })
-      );
-
-      if (assignment.agentReply) {
-        await manager.save(
-          manager.create(TicketMessage, {
-            ticketId: ticket.id,
-            authorId: agent.id,
-            body: assignment.agentReply
-          })
-        );
-      }
     }
   });
 
@@ -318,8 +251,14 @@ async function seed(reset: boolean): Promise<void> {
 
 await AppDataSource.initialize();
 
+function seedMode(args: string[]): SeedMode {
+  if (args.includes("--reset")) return "reset";
+  if (args.includes("--if-empty")) return "if-empty";
+  return "strict";
+}
+
 try {
-  await seed(process.argv.includes("--reset"));
+  await seed(seedMode(process.argv));
 } catch (error) {
   process.exitCode = 1;
 

@@ -35,6 +35,9 @@ async function run(): Promise<void> {
     } catch {
       return;
     }
+    if (result.published > 0) {
+      console.info(`outbox: published ${String(result.published)} events`);
+    }
   }
 }
 
@@ -46,3 +49,5 @@ onShutdown("outbox", async () => {
   await closeRabbitMq();
   await AppDataSource.destroy();
 });
+
+console.info("outbox: worker started");

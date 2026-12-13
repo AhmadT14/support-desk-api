@@ -14,6 +14,9 @@ const running = runEvery("sweeper", INTERVAL_MS, stopping.signal, async () => {
   await assignWaitingTickets(now);
   await deleteOldPublishedOutbox(now);
 });
+
+console.info("sweeper: worker started");
+
 onShutdown("sweeper", async () => {
   stopping.abort();
   await running;

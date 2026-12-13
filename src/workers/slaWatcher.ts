@@ -13,6 +13,8 @@ const running = runEvery("sla", INTERVAL_MS, stopping.signal, () =>
   runSlaCheck(systemClock)
 );
 
+console.info("sla: worker started");
+
 onShutdown("sla", async () => {
   stopping.abort();
   await running;

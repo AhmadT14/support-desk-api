@@ -73,7 +73,9 @@ export async function runSlaCheck(
     let breached = 0;
     for (const id of ids) {
       try {
-        if ((await breachTicket(id, clock)).kind === "breached") breached++;
+        const result = await breachTicket(id, clock);
+        console.info(`sla: ticket ${id} ${result.kind}`);
+        if (result.kind === "breached") breached++;
       } catch (error: unknown) {
         console.error(`sla: ticket ${id} failed:`, errorMessage(error));
       }
