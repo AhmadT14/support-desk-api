@@ -14,6 +14,7 @@ import {
 import { interactionSchema, type Interaction } from "../discord/schemas.js";
 import { verifyDiscordSignature } from "../discord/verifySignature.js";
 import { validate } from "../middlewares/validate.js";
+import { ForbiddenError } from "../errors/appErrors.js";
 
 export const discordRouter = express.Router();
 
@@ -75,13 +76,22 @@ discordRouter.post(
       return;
     }
 
-    const ticket = await createDiscordTicket({
-      discordUserId,
-      interactionId: interaction.id,
-      interactionToken: interaction.token,
-      subject: input.data.subject,
-      body: input.data.body
-    });
+    let ticket;
+    try {
+      ticket = await createDiscordTicket({
+        discordUserId,
+        interactionId: interaction.id,
+        interactionToken: interaction.token,
+        subject: input.data.subject,
+        body: input.data.body
+      });
+    } catch (error) {
+      if (error instanceof ForbiddenError) {
+        res.json(ephemeral("Staff accounts can't open tickets with /ticket."));
+        return;
+      }
+      throw error;
+    }
 
     res.json(
       ephemeral(

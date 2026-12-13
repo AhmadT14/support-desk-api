@@ -2,6 +2,7 @@ import type { EntityManager } from "typeorm";
 import { ROLE } from "../../domain/enums.js";
 import { AppDataSource } from "../config.js";
 import { User } from "../entities/User.js";
+import { ForbiddenError } from "../../errors/appErrors.js";
 
 const repository = AppDataSource.getRepository(User);
 
@@ -20,7 +21,14 @@ export async function findOrCreateDiscordCustomer(
     [discordUserId, ROLE.CUSTOMER]
   );
 
-  return manager.findOneByOrFail(User, { discordUserId });
+  const user = await manager.findOneBy(User, {
+    discordUserId,
+    role: ROLE.CUSTOMER
+  });
+  if (!user) {
+    throw new ForbiddenError("Staff accounts can't open tickets with /ticket");
+  }
+  return user;
 }
 
 export async function findDiscordUserId(
