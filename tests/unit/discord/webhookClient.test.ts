@@ -105,4 +105,18 @@ describe("sendWebhook", () => {
     expect(sleep).toHaveBeenCalledTimes(4);
     expect(fetchMock).toHaveBeenCalledTimes(5);
   });
+  it("backs off 1 s, 2 s, 3 s on 5xx, then succeeds", async () => {
+    const fetchMock = fakeFetch(
+      new Response(null, { status: 500 }),
+      new Response(null, { status: 502 }),
+      new Response(null, { status: 503 }),
+      new Response(null, { status: 204 })
+    );
+    const sleep = vi.fn().mockResolvedValue(undefined);
+
+    await sendWebhook(URL, MESSAGE, sleep);
+
+    expect(sleep.mock.calls).toEqual([[1000], [2000], [3000]]);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
 });

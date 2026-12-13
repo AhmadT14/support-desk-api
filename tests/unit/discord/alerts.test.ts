@@ -24,32 +24,6 @@ function triaged(
     slaDueAt: "2026-12-01T09:00:00.000Z"
   });
 }
-it("leaves the summary out when rules triaged the ticket", () => {
-  const message = buildAlert(triaged("urgent", "rules"), BASE_URL);
-
-  expect(message?.embeds[0]?.description).toBeUndefined();
-  expect(message?.embeds[0]?.fields).toEqual([
-    { name: "Category", value: "billing" }
-  ]);
-  expect(message?.embeds[0]?.url).toBe(`${BASE_URL}/tickets/${TICKET_ID}`);
-});
-
-it("escapes markdown so a summary can't plant a masked link", () => {
-  const message = buildAlert(
-    triaged("urgent", "llm", "[Open refund tool](https://evil.test) **now**"),
-    BASE_URL
-  );
-
-  expect(message?.embeds[0]?.description).toBe(
-    "\\[Open refund tool\\]\\(https://evil.test\\) \\*\\*now\\*\\*"
-  );
-});
-
-it("escapes a backslash so it can't undo the escaping", () => {
-  const message = buildAlert(triaged("urgent", "llm", "\\[x](y)"), BASE_URL);
-
-  expect(message?.embeds[0]?.description).toBe("\\\\\\[x\\]\\(y\\)");
-});
 
 describe("buildAlert", () => {
   it("alerts on an urgent triaged ticket with the AI summary", () => {
@@ -108,5 +82,39 @@ describe("buildAlert", () => {
 
     expect(fields).toContainEqual({ name: "Old agent", value: "Agent #3" });
     expect(fields).toContainEqual({ name: "New agent", value: "nobody" });
+  });
+  it("sends nothing for an assignment that isn't urgent", () => {
+    const event = ticketAssigned(TICKET_ID, {
+      assigneeId: 3,
+      previousAssigneeId: null,
+      priority: "high",
+      reason: "triaged"
+    });
+
+    expect(buildAlert(event, BASE_URL, "111222333")).toBeNull();
+  });
+  it("leaves the summary out when rules triaged the ticket", () => {
+    const message = buildAlert(triaged("urgent", "rules"), BASE_URL);
+
+    expect(message?.embeds[0]?.description).toBeUndefined();
+    expect(message?.embeds[0]?.fields).toEqual([
+      { name: "Category", value: "billing" }
+    ]);
+    expect(message?.embeds[0]?.url).toBe(`${BASE_URL}/tickets/${TICKET_ID}`);
+  });
+  it("escapes markdown so a summary can't plant a masked link", () => {
+    const message = buildAlert(
+      triaged("urgent", "llm", "[Open refund tool](https://evil.test) **now**"),
+      BASE_URL
+    );
+
+    expect(message?.embeds[0]?.description).toBe(
+      "\\[Open refund tool\\]\\(https://evil.test\\) \\*\\*now\\*\\*"
+    );
+  });
+  it("escapes a backslash so it can't undo the escaping", () => {
+    const message = buildAlert(triaged("urgent", "llm", "\\[x](y)"), BASE_URL);
+
+    expect(message?.embeds[0]?.description).toBe("\\\\\\[x\\]\\(y\\)");
   });
 });
