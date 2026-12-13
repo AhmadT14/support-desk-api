@@ -5,6 +5,7 @@ import {
   findMaxEventId
 } from "../db/repositories/eventLogRepository.js";
 import { errorMessage } from "../errors/errorMessage.js";
+import { once } from "node:events";
 
 export interface StreamClient {
   user: AuthUser;
@@ -14,6 +15,23 @@ export interface StreamClient {
   dirty: boolean;
 }
 const clients = new Set<StreamClient>();
+function isGone(res: Response): boolean {
+  return res.destroyed || res.writableEnded;
+}
+
+async function writeOrWait(res: Response, chunk: string): Promise<boolean> {
+  if (res.write(chunk)) return true;
+  const stop = new AbortController();
+  try {
+    await Promise.race([
+      once(res, "drain", { signal: stop.signal }),
+      once(res, "close", { signal: stop.signal })
+    ]);
+  } finally {
+    stop.abort();
+  }
+  return !isGone(res);
+}
 
 export async function drain(client: StreamClient): Promise<void> {
   if (client.draining) {
@@ -23,9 +41,10 @@ export async function drain(client: StreamClient): Promise<void> {
   client.draining = true;
   try {
     do {
-      if (client.res.writableEnded) break;
+      if (isGone(client.res)) break;
       client.dirty = false;
       const maxId = await findMaxEventId();
+      if (client.lastSentId > maxId) client.lastSentId = maxId;
       const upTo = Math.min(maxId, client.lastSentId + 500);
       if (upTo <= client.lastSentId) break;
 
@@ -34,12 +53,17 @@ export async function drain(client: StreamClient): Promise<void> {
         client.lastSentId,
         upTo
       );
-      for (const row of rows) {
-        client.res.write(
-          `id: ${row.id}\nevent: ${row.type}\ndata: ${JSON.stringify(row.payload)}\n\n`
-        );
-      }
-      client.res.write(`id: ${String(upTo)}\n\n`);
+      if (isGone(client.res)) break;
+
+      const chunk =
+        rows
+          .map(
+            (row) =>
+              `id: ${row.id}\nevent: ${row.type}\ndata: ${JSON.stringify(row.payload)}\n\n`
+          )
+          .join("") + `id: ${String(upTo)}\n\n`;
+      if (!(await writeOrWait(client.res, chunk))) break;
+
       client.lastSentId = upTo;
       if (upTo < maxId) client.dirty = true;
     } while (client.dirty);
