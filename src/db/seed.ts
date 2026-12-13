@@ -156,13 +156,13 @@ type SeedMode = "strict" | "reset" | "if-empty";
 async function seed(mode: SeedMode): Promise<void> {
   const passwordHash = await hashPassword(SEED_PASSWORD);
 
-  await AppDataSource.transaction(async (manager) => {
+  const seeded = await AppDataSource.transaction(async (manager) => {
     const existingUsers = await manager.count(User);
 
     if (existingUsers > 0) {
       if (mode === "if-empty") {
         console.info("seed: the database already has users, skipping");
-        return;
+        return false;
       }
 
       if (mode === "strict") {
@@ -239,7 +239,11 @@ async function seed(mode: SeedMode): Promise<void> {
 
       await addToOutbox(manager, ticketCreatedEvent(ticket));
     }
+
+    return true;
   });
+
+  if (!seeded) return;
 
   console.log(
     `Seeded 1 admin, ${String(AGENT_SKILLS.length)} agents, ${String(CUSTOMER_COUNT)} customers and ${String(TICKETS.length)} tickets.`
