@@ -6,6 +6,7 @@ import {
 } from "../bus/eventBus.js";
 import { AppDataSource } from "../db/config.js";
 import { insertEventLog } from "../db/repositories/eventLogRepository.js";
+import { errorMessage } from "../errors/errorMessage.js";
 import { onShutdown } from "../shutdown.js";
 
 await AppDataSource.initialize();
@@ -18,7 +19,9 @@ onShutdown("event-log", async () => {
 
 await subscribe("eventlog", async (event) => {
   await insertEventLog(event);
-  await publishLiveSignal();
+  publishLiveSignal().catch((error: unknown) => {
+    console.warn("event-log: live signal failed:", errorMessage(error));
+  });
   console.info(`event-log: saved ${event.type} for ticket ${event.ticketId}`);
 });
 
