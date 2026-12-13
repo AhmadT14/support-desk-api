@@ -206,3 +206,13 @@ export function findFollowUpTicket(ticketId: string): Promise<Ticket | null> {
     select: { source: true, discordToken: true, createdAt: true }
   });
 }
+
+export async function clearDiscordTokensCreatedBefore(
+  before: Date
+): Promise<void> {
+  await AppDataSource.query(
+    `UPDATE "tickets" SET "discordToken" = NULL
+     WHERE "discordToken" IS NOT NULL AND "createdAt" < $1`,
+    [before]
+  );
+}

@@ -17,6 +17,8 @@ import {
 import type { TicketEvent } from "../../src/bus/events.js";
 import { Outbox } from "../../src/db/entities/Outbox.js";
 import { lockBreachableTicket } from "../../src/db/repositories/slaRepository.js";
+import { clearDiscordTokensCreatedBefore } from "../../src/db/repositories/ticketRepository.js";
+import { TOKEN_LIFETIME_MS } from "../../src/discord/followUp.js";
 
 const MINUTE = 60 * 1000;
 let start: number;
@@ -194,5 +196,39 @@ describe("SLA watcher", () => {
       "breached",
       "skipped"
     ]);
+  });
+  it("clears Discord tokens older than 15 minutes and keeps newer ones", async () => {
+    const customer = await createCustomer("c@example.com");
+    const repo = AppDataSource.getRepository(Ticket);
+    const now = new Date("2026-12-01T09:00:00.000Z");
+    const base = {
+      customerId: customer.id,
+      subject: "s",
+      source: "discord" as const
+    };
+
+    const old = await repo.save({
+      ...base,
+      sourceRef: "i-old",
+      discordToken: "old-token",
+      createdAt: new Date(now.getTime() - 16 * 60_000)
+    });
+    const fresh = await repo.save({
+      ...base,
+      sourceRef: "i-new",
+      discordToken: "new-token",
+      createdAt: new Date(now.getTime() - 60_000)
+    });
+
+    await clearDiscordTokensCreatedBefore(
+      new Date(now.getTime() - TOKEN_LIFETIME_MS)
+    );
+
+    expect(
+      (await repo.findOneByOrFail({ id: old.id })).discordToken
+    ).toBeNull();
+    expect((await repo.findOneByOrFail({ id: fresh.id })).discordToken).toBe(
+      "new-token"
+    );
   });
 });

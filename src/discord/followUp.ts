@@ -3,7 +3,7 @@ import type { Source } from "../domain/enums.js";
 import type { WebhookMessage } from "./alerts.js";
 
 export const FOLLOW_UP_MESSAGE = "An agent is on it.";
-const TOKEN_LIFETIME_MS = 15 * 60 * 1000;
+export const TOKEN_LIFETIME_MS = 15 * 60 * 1000;
 const SAFETY_MARGIN_MS = 30 * 1000;
 
 export function canFollowUp(
