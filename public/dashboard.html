@@ -4,30 +4,76 @@
   <input id="password" type="password" placeholder="password" />
   <button>Log in</button>
 </form>
+<p id="message"></p>
 <ul id="events"></ul>
 
 <script>
-  login.onsubmit = async (e) => {
-    e.preventDefault();
-    await fetch("/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: email.value, password: password.value })
-    });
+  const TYPES = [
+    "ticket.created",
+    "ticket.triaged",
+    "ticket.assigned",
+    "ticket.resolved",
+    "ticket.sla_breached"
+  ];
+  const message = document.getElementById("message");
+  const events = document.getElementById("events");
+  let source = null;
 
-    const source = new EventSource("/events/stream");
-    for (const type of [
-      "ticket.created",
-      "ticket.triaged",
-      "ticket.assigned",
-      "ticket.resolved",
-      "ticket.sla_breached"
-    ]) {
-      source.addEventListener(type, (event) => {
+  function showMessage(text) {
+    message.textContent = text;
+  }
+
+  function openStream(user) {
+    const current = new EventSource("/events/stream");
+    source = current;
+
+    current.onopen = () => showMessage(`Connected as ${user}`);
+    current.onerror = () => {
+      if (source !== current) return;
+      if (current.readyState === EventSource.CLOSED) {
+        showMessage("Session expired or not allowed. Log in again.");
+      } else {
+        showMessage("Connection lost, reconnecting…");
+      }
+    };
+
+    for (const type of TYPES) {
+      current.addEventListener(type, (event) => {
         const li = document.createElement("li");
         li.textContent = `${event.lastEventId} ${type} ${event.data}`;
         events.prepend(li);
       });
     }
+  }
+
+  document.getElementById("login").onsubmit = async (e) => {
+    e.preventDefault();
+    source?.close();
+    source = null;
+    showMessage("Logging in…");
+
+    let response;
+    try {
+      response = await fetch("/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: document.getElementById("email").value,
+          password: document.getElementById("password").value
+        })
+      });
+    } catch {
+      showMessage("Can't reach the server.");
+      return;
+    }
+
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      showMessage(body?.error?.message ?? `Login failed (${response.status})`);
+      return;
+    }
+
+    events.replaceChildren();
+    openStream(document.getElementById("email").value);
   };
 </script>
