@@ -46,7 +46,13 @@ export type Sentiment = (typeof SENTIMENTS)[number];
 export const DEAD_LETTER_REASONS = ["rejected", "delivery_limit"] as const;
 export type DeadLetterReason = (typeof DEAD_LETTER_REASONS)[number];
 
-export const CONSUMERS = ["triage", "assignment", "notifier"] as const;
+export const CONSUMERS = [
+  "triage",
+  "assignment",
+  "notifier",
+  "notifier_staff",
+  "notifier_followup"
+] as const;
 export type Consumer = (typeof CONSUMERS)[number];
 
 export const REQUESTABLE_TICKET_STATUSES = [

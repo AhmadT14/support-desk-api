@@ -18,3 +18,11 @@ export async function markProcessed(
 
   return (result.raw as unknown[]).length > 0;
 }
+
+export function isProcessed(
+  manager: EntityManager,
+  consumer: Consumer,
+  eventId: string
+): Promise<boolean> {
+  return manager.exists(ProcessedEvent, { where: { consumer, eventId } });
+}

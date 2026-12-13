@@ -409,7 +409,7 @@ Each of these happens at most once per ticket:
 - Created, triaged, resolved and breached happen once each, because there is no way back in the status table.
 - A ticket is assigned at most twice: once normally, and once more if it breaches. The SLA watcher never picks the current agent, so the two `assigneeId`s are different.
 
-So any copy of an event, whoever publishes it, has the same id. Examples: the outbox relay publishes a row again after a crash before it marked it published, or a worker publishes again after a crash before its ack. Every consumer's `processed_events` drops the copy, and the notifier never sends the same alert twice.
+So any copy of an event, whoever publishes it, has the same id. Examples: the outbox relay publishes a row again after a crash before it marked it published, or a worker publishes again after a crash before its ack. Every consumer's `processed_events` drops the copy. The notifier keeps one marker per send (`notifier_staff`, `notifier_followup`), so a copy does not send an alert again; the only duplicate left is a crash between a send and its marker.
 
 ## 4. RabbitMQ topology
 
@@ -1129,12 +1129,17 @@ Assignment
   no agent available         ack, wait for ticket.resolved or the sweeper
 
 Notifier
-  steps: dedupe, send to Discord (if needed), insert processed_events, ack
+  steps: for each send (staff alert, customer follow-up) separately:
+         check processed_events, send to Discord, insert processed_events.
+         Both sends run even if one fails; then ack, or retry if one failed.
+         No DB transaction is open during the HTTP call.
   (event_log is written by the Event-log worker, not here)
 
-  crash after sending,       redelivered, the staff channel may get the alert twice
-  before commit              accepted: a rare duplicate alert is better than a lost one
-  Discord 429                wait retry_after, then retry. No ack until Discord accepts it
+  crash after a send,        redelivered, that one send may go out twice
+  before it is marked        accepted: a rare duplicate is better than a lost one
+  one send fails             the other one is not repeated (own marker) and not blocked
+  Discord 429                wait retry_after (max 10 s, longer -> treated as down), then
+                             retry. No ack until Discord accepts it
                              (or the message is dead-lettered)
   Discord 5xx / network      dependency down: nack (not counted), pause the consumer 30 s
   a failed notification never changes ticket state and never blocks other workers

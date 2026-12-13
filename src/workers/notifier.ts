@@ -12,7 +12,7 @@ import {
 } from "../discord/followUp.js";
 import { sendWebhook } from "../discord/webhookClient.js";
 import { DiscordRejectedError } from "../errors/appErrors.js";
-import { runOnce } from "../services/idempotencyService.js";
+import { sendOnce } from "../services/idempotencyService.js";
 import { onShutdown } from "../shutdown.js";
 
 await AppDataSource.initialize();
@@ -71,8 +71,16 @@ onShutdown("notifier", async () => {
 });
 
 await subscribe("notifier", async (event) => {
-  await runOnce("notifier", event.id, async () => {
-    await sendStaffAlert(event);
-    await sendFollowUp(event);
-  });
+  console.info(`notifier: ${event.type} for ticket ${event.ticketId}`);
+
+  const results = await Promise.allSettled([
+    sendOnce("notifier_staff", event.id, () => sendStaffAlert(event)),
+    sendOnce("notifier_followup", event.id, () => sendFollowUp(event))
+  ]);
+
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
+  }
 });
+
+console.info("notifier: worker started");

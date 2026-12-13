@@ -5,6 +5,7 @@ import {
 import type { WebhookMessage } from "./alerts.js";
 
 const MAX_ATTEMPTS = 5;
+const MAX_RETRY_AFTER_S = 10;
 
 export async function sendWebhook(
   url: string,
@@ -25,12 +26,20 @@ export async function sendWebhook(
       throw new DependencyUnavailable("Discord is not reachable");
     }
     if (response.ok) return;
+
+    const isLastAttempt = attempt === MAX_ATTEMPTS;
+
     if (response.status === 429) {
       const body = (await response.json()) as { retry_after?: number };
-      await sleep((body.retry_after ?? 1) * 1000);
+      const retryAfter = body.retry_after ?? 1;
+      if (retryAfter > MAX_RETRY_AFTER_S || isLastAttempt) {
+        throw new DependencyUnavailable("Discord is rate limiting us");
+      }
+      await sleep(retryAfter * 1000);
       continue;
     }
     if (response.status >= 500) {
+      if (isLastAttempt) break;
       await sleep(1000 * attempt);
       continue;
     }

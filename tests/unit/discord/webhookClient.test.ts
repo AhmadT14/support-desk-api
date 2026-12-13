@@ -80,4 +80,29 @@ describe("sendWebhook", () => {
       DependencyUnavailable
     );
   });
+  it("treats a retry_after over 10 s as Discord being down, without waiting", async () => {
+    const fetchMock = fakeFetch(
+      Response.json({ retry_after: 30 }, { status: 429 })
+    );
+    const sleep = vi.fn().mockResolvedValue(undefined);
+
+    await expect(sendWebhook(URL, MESSAGE, sleep)).rejects.toBeInstanceOf(
+      DependencyUnavailable
+    );
+    expect(sleep).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("does not sleep after the last 5xx attempt", async () => {
+    const fetchMock = fakeFetch(
+      ...Array.from({ length: 5 }, () => new Response(null, { status: 503 }))
+    );
+    const sleep = vi.fn().mockResolvedValue(undefined);
+
+    await expect(sendWebhook(URL, MESSAGE, sleep)).rejects.toBeInstanceOf(
+      DependencyUnavailable
+    );
+    expect(sleep).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
 });
