@@ -20,7 +20,7 @@ enum Consumer  { triage, assignment, notifier }
 
 All timestamps are `timestamptz`.
 
-Table names are snake_case plurals (`tickets`, `users`, `agent_skills`, `ai_calls`, `triage_results`, `processed_events`, `dead_letters`). Column names keep the camelCase of the types below and are quoted in raw SQL. `event_log` keeps the singular name used in the task.
+Table names are snake_case plurals (`tickets`, `users`, `agent_skills`, `ai_calls`, `triage_results`, `processed_events`, `dead_letters`). Column names keep the camelCase of the types below and are quoted in raw SQL. `event_log` keeps a singular name because it is one log, not a set of records.
 
 ### Relationships
 
@@ -1001,10 +1001,10 @@ priority: first match wins (same rules as the prompt), src/triage/priorityRules.
 
   low is decided apart from the category, because the category checks how_to
   and feature_request last: "How do I reset my password?" is account_access,
-  and its priority is still low (Task: "low: how-to questions and feature
-  requests"). The bare words feature / ميزه are left out of low, so "the export
+  and its priority is still low (low means how-to questions and feature
+  requests). The bare words feature / ميزه are left out of low, so "the export
   feature is not working" stays normal.
-  high is only for a customer who is really blocked (Task: "can't log in").
+  high is only for a customer who is really blocked (for example "can't log in").
   A bare "can't" ("can't find the button") doesn't count; the 2-word gap means
   "can't find the login button" does, which errs on the side of a faster answer.
   "A main feature is broken with no workaround" is only caught when the
@@ -1082,7 +1082,7 @@ unexpected error (anything else the handler throws: a bug, a constraint violatio
   wait min(2 ^ x-delivery-count, 30) s, then reject with requeue = true
   reject counts: after 5 deliveries the quorum queue dead-letters the message
   (reason = delivery_limit), so a poison message can't loop forever
-  this is the Phase 2 test: a message that always throws ends up in dead_letters after 6 tries (the first + 5 retries)
+  this is the poison-message test: a message that always throws ends up in dead_letters after 6 tries (the first + 5 retries)
 
 connection lost while holding a message
   counts as one attempt (any version). A message survives 4 drops.

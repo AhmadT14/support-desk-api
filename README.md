@@ -47,7 +47,7 @@ Not built yet: signup.
 - Node.js 24 (LTS) and npm
 - Docker, with Docker Compose
 - [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/), only for Discord
-- A Discord application and a test server (your mentor gives you the app's credentials)
+- A Discord application and a test server
 
 ## Setup from zero
 
@@ -121,7 +121,7 @@ The seed refuses to run on a database that already has users. To empty every tab
 npm run seed -- --reset
 ```
 
-**Upgrading a database from Phase 3:** the `AddOutbox` migration drops `createdEventPublishedAt` without sending the `ticket.created` events RabbitMQ never confirmed, so `new` tickets created while it was down stay `new`. Reseed with `npm run seed -- --reset`, or create those tickets again.
+**Upgrading a database created before the outbox:** the `AddOutbox` migration drops `createdEventPublishedAt` without sending the `ticket.created` events RabbitMQ never confirmed, so `new` tickets created while it was down stay `new`. Reseed with `npm run seed -- --reset`, or create those tickets again.
 
 ### 5. Start the API
 
@@ -191,7 +191,7 @@ TRIAGE_DELAY_MS=2000 npm run worker:triage
 
 ### Recovery checks
 
-These were run against the real broker and database (RabbitMQ 4.3.7, PostgreSQL in Docker), with the API, the triage worker (rules only, `LLM_API_KEY` empty), the sweeper and the dead-letter worker running. The "Tickets created while RabbitMQ is down" check was run again after the outbox was added, with the API, the outbox relay and the triage worker running. "Handled once" is checked with `processed_events`: each `ticket.created` adds exactly one `triage` row. The Phase 5 checks were run with the API in Docker (`docker compose up`), all eight workers (`npm run worker:all`, rules only), the staff webhook set, and Discord reaching the API through a `cloudflared` quick tunnel. Times come from the database: `tickets.createdAt` and the notifier's `processed_events.processedAt`, which is written right after Discord accepts a message.
+These were run against the real broker and database (RabbitMQ 4.3.7, PostgreSQL in Docker), with the API, the triage worker (rules only, `LLM_API_KEY` empty), the sweeper and the dead-letter worker running. The "Tickets created while RabbitMQ is down" check was run again after the outbox was added, with the API, the outbox relay and the triage worker running. "Handled once" is checked with `processed_events`: each `ticket.created` adds exactly one `triage` row. The Discord checks were run with the API in Docker (`docker compose up`), all eight workers (`npm run worker:all`, rules only), the staff webhook set, and Discord reaching the API through a `cloudflared` quick tunnel. Times come from the database: `tickets.createdAt` and the notifier's `processed_events.processedAt`, which is written right after Discord accepts a message.
 
 | Check                                  | Steps                                                                                                                                                                                                                                                                                                                                                                                           | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -208,7 +208,7 @@ These were run against the real broker and database (RabbitMQ 4.3.7, PostgreSQL 
 
 Do this once the API is running.
 
-1. **Add the app to your test server.** Your mentor usually does this. If not: Developer Portal → your app → Installation → choose the `applications.commands` scope, open the install link, and pick the test server.
+1. **Add the app to your test server.** Developer Portal → your app → Installation → choose the `applications.commands` scope, open the install link, and pick the test server.
 2. **Register the `/ticket` command:**
 
    ```bash
@@ -571,10 +571,10 @@ Run `reset` first. Start `consume-durable` once so the queue exists, then stop i
 
 ### What the real event bus does instead
 
-Each failure above has a fix in Phase 2:
+Each failure above has a fix in the real event bus:
 
 - named **durable** queues declared in [src/bus/topology.ts](src/bus/topology.ts), so messages wait in the queue while a worker is down (case 1)
-- **quorum queues**, which keep every message on disk, so a broker restart loses nothing (case 2). Messages are also published with `persistent: true` because the task asks for it, and with **publisher confirms**, so a publish only counts once the broker has saved it
+- **quorum queues**, which keep every message on disk, so a broker restart loses nothing (case 2). Messages are also published with `persistent: true`, and with **publisher confirms**, so a publish only counts once the broker has saved it
 - **manual acks** sent only after the work is saved in PostgreSQL, so a crash means a redelivery, not a lost message (case 3)
 - **quorum queues** with `x-delivery-limit: 5` and a dead-letter exchange, so a message that keeps failing ends up in `support.dead` instead of looping forever. `support.dead` itself has no limit (`-1`), so a dead letter is never dropped while PostgreSQL is down
 
